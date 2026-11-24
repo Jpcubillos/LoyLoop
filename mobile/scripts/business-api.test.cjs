@@ -58,3 +58,30 @@ test("Anonymous discovery cannot become an anonymous write or private API read",
   await assert.rejects(request("/customer-identity/"));
   assert.equal(calls,1);
 });
+
+test('merchant catalog follows every page and retains the member-only filter', async () => {
+  const file = path.join(__dirname, '../src/lib/loyloop-data.ts');
+  const module = { exports: {} };
+  const calls = [];
+  vm.runInNewContext(ts.transpileModule(fs.readFileSync(file, 'utf8'), {
+    compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
+  }).outputText, {
+    module, exports: module.exports, URLSearchParams, process: { env: {} },
+    require: name => name === './business-api' ? {
+      discoveryApi: async route => {
+        const query = new URL(route, 'https://example.test').searchParams;
+        calls.push([query.get('page'), query.get('membership')]);
+        const page = Number(query.get('page'));
+        const ids = page === 1 ? ['first'] : ['first', 'later'];
+        return {
+          catalog: ids.map(id => ({ id, slug: id, name: id, category: 'Cafe' })),
+          memberships: ids.map(id => ({ business_id: id, points_balance: 10, tier: 'Miembro' })),
+          pagination: { hasNext: page === 1 },
+        };
+      },
+    } : {},
+  });
+  const businesses = await module.exports.getBusinesses({ membership: 'member' });
+  assert.deepEqual(Array.from(businesses, item => item.slug), ['first', 'later']);
+  assert.deepEqual(calls, [['1', 'member'], ['2', 'member']]);
+});

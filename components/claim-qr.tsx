@@ -1,12 +1,13 @@
 "use client";
 
-import { useMemo, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { CheckCircle2, Copy, QrCode, X } from "lucide-react";
 import { QRCodeCanvas } from "qrcode.react";
 
 type ClaimQrProps = {
   action: "stamp_add" | "stamp_redeem" | "discount_redeem" | "points_boost";
   businessName?: string;
+  businessSlug: string;
   label: string;
   description: string;
   disabled?: boolean;
@@ -19,13 +20,14 @@ type ClaimQrProps = {
 const actionLabels = {
   stamp_add: "Sumar sello",
   stamp_redeem: "Redimir tarjeta",
-  discount_redeem: "Redimir descuento",
+  discount_redeem: "Aplicar beneficio",
   points_boost: "Activar puntos dobles"
 };
 
 export function ClaimQr({
   action,
-  businessName = "Cafe Central",
+  businessName = "LoyLoop",
+  businessSlug,
   label,
   description,
   disabled,
@@ -40,35 +42,70 @@ export function ClaimQr({
   const [expiresAt, setExpiresAt] = useState("");
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
-  const qrValue = useMemo(() => claimCode, [claimCode]);
+  const [status, setStatus] = useState("pending");
+  const attemptKey = useRef("");
+  const requesting = useRef(false);
 
-  async function openClaim() {
+  async function openClaim(newRequest = true) {
+    if (requesting.current) return;
+    requesting.current = true;
+    if (newRequest || !attemptKey.current) {
+      attemptKey.current = crypto.randomUUID();
+    }
     setOpen(true);
     setError("");
+    setClaimCode("");
+    setManualCode("");
+    setExpiresAt("");
+    setStatus("pending");
     setLoading(true);
 
-    const response = await fetch("/api/claim-requests", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        actionType: action,
-        businessSlug: "cafe-central",
-        payload: { ...payload, label, description }
-      })
-    });
-
-    const result = await response.json();
-    setLoading(false);
-
-    if (!response.ok || !result.ok) {
-      setError(result.message ?? "No se pudo generar el QR.");
-      return;
+    try {
+      const response = await fetch("/api/claim-requests", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "Idempotency-Key": attemptKey.current },
+        body: JSON.stringify({ actionType: action, businessSlug, payload }),
+      });
+      const result = await response.json();
+      if (!response.ok || !result.ok) {
+        throw new Error(result.message ?? "No se pudo generar el QR.");
+      }
+      setClaimCode(result.code);
+      setManualCode(result.manualCode || "");
+      setExpiresAt(result.expiresAt);
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : "No se pudo generar el QR.");
+    } finally {
+      requesting.current = false;
+      setLoading(false);
     }
-
-    setClaimCode(result.code);
-    setManualCode(result.manualCode || "");
-    setExpiresAt(result.expiresAt);
   }
+
+  useEffect(() => {
+    if (!open || !claimCode || status !== "pending") return;
+    let active = true;
+    let timer: ReturnType<typeof setTimeout>;
+    const poll = async () => {
+      try {
+        const response = await fetch(`/api/backend/claim-requests/${encodeURIComponent(claimCode)}/`, { cache: "no-store" });
+        if (response.ok) {
+          const result = await response.json();
+          if (active && ["approved", "expired", "rejected"].includes(result.status)) {
+            setStatus(result.status);
+            return;
+          }
+        }
+      } catch {
+        // Keep the code visible while a transient read is retried.
+      }
+      if (active) timer = setTimeout(poll, 3500);
+    };
+    void poll();
+    return () => {
+      active = false;
+      clearTimeout(timer);
+    };
+  }, [open, claimCode, status]);
 
   if (disabled) {
     return (
@@ -80,7 +117,7 @@ export function ClaimQr({
 
   return (
     <>
-      <button type="button" className={className} onClick={openClaim}>
+      <button type="button" className={className} onClick={() => openClaim()}>
         {children}
       </button>
 
@@ -111,19 +148,25 @@ export function ClaimQr({
                   </div>
                 ) : error ? (
                   <p className="text-center text-sm font-bold text-red-600">{error}</p>
+                ) : status === "approved" ? (
+                  <p role="status" className="text-center font-bold text-emerald-700">Validación confirmada por el comercio</p>
+                ) : status !== "pending" ? (
+                  <p role="status" className="text-center font-bold text-red-600">
+                    {status === "expired" ? "El código ha expirado." : "El comercio rechazó el canje."}
+                  </p>
                 ) : (
-                  <QRCodeCanvas value={qrValue} size={190} level="M" includeMargin />
+                  <QRCodeCanvas value={claimCode} size={190} level="M" includeMargin />
                 )}
               </div>
-              <div className="mt-4 rounded-lg bg-white p-3 text-center">
+              {claimCode && status === "pending" && <div className="mt-4 rounded-lg bg-white p-3 text-center">
                 <p className="text-xs font-bold uppercase text-muted">Código para ingresar manualmente</p>
                 <p
                   className="mt-1 font-mono font-black tracking-widest text-lg text-ink"
-                  aria-label={`Código manual de 16 dígitos: ${manualCode || claimCode}`}
+                  aria-label={`Código para ingresar manualmente: ${manualCode || claimCode}`}
                 >
                   {manualCode ? manualCode.match(/.{1,4}/g)?.join(" ") : claimCode || "..."}
                 </p>
-              </div>
+              </div>}
             </div>
 
             <div className="mt-4 rounded-lg border border-emerald-100 bg-emerald-50 p-3">
@@ -139,18 +182,22 @@ export function ClaimQr({
               <button
                 className="btn-secondary text-xs"
                 onClick={() => navigator.clipboard?.writeText(manualCode || claimCode)}
-                disabled={!claimCode}
+                disabled={!claimCode || status !== "pending"}
               >
                 <Copy className="h-4 w-4" />
                 Copiar código
               </button>
-              <button className="btn-primary text-xs" onClick={() => setOpen(false)}>
-                Listo
-              </button>
+              {error || status === "expired" ? (
+                <button className="btn-primary text-xs" onClick={() => openClaim(!error)}>
+                  {error ? "Reintentar" : "Generar otro QR"}
+                </button>
+              ) : (
+                <button className="btn-primary text-xs" onClick={() => setOpen(false)}>Listo</button>
+              )}
             </div>
 
             <p className="mt-3 text-center text-[11px] font-bold text-muted">
-              Tipo: {actionLabels[action]} · {expiresAt ? "Expira en 5 minutos" : "Esperando QR"}
+              Tipo: {actionLabels[action]} · {expiresAt && status === "pending" ? `Expira a las ${new Date(expiresAt).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}` : ""}
             </p>
           </div>
         </div>

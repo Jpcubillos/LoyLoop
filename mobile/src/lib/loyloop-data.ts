@@ -192,21 +192,29 @@ export async function getBusinesses(params?: {
     const joined: string[] = JSON.parse(
       (await AsyncStorage.getItem("loyloop.demo.memberships")) || "[]",
     );
-    return fallbackBusinesses.map((b) => ({
+    const businesses = fallbackBusinesses.map((b) => ({
       ...b,
       isMember: b.isMember || joined.includes(b.slug),
       isAvailable: true,
     }));
+    return params?.membership === "member" ? businesses.filter((b) => b.isMember) : businesses;
   }
-  const queryParts: string[] = [];
-  if (params?.query) queryParts.push(`q=${encodeURIComponent(params.query)}`);
-  if (params?.category && params.category !== "Todos") queryParts.push(`category=${encodeURIComponent(params.category)}`);
-  if (params?.membership === "member") queryParts.push("membership=member");
-  if (params?.page) queryParts.push(`page=${params.page}`);
-  if (params?.pageSize) queryParts.push(`page_size=${params.pageSize}`);
-  const qs = queryParts.length ? `?${queryParts.join("&")}` : "";
+  const query = new URLSearchParams({ page_size: String(params?.pageSize ?? 100) });
+  if (params?.query) query.set("q", params.query);
+  if (params?.category && params.category !== "Todos") query.set("category", params.category);
+  if (params?.membership === "member") query.set("membership", "member");
 
-  const result = await discoveryApi<DiscoveryData>(`/discovery/${qs}`);
+  const businesses = new Map<string, BusinessSummary>();
+  for (let page = params?.page ?? 1; ; page++) {
+    query.set("page", String(page));
+    const result = await discoveryApi<DiscoveryData>(`/discovery/?${query}`);
+    for (const business of mapBusinessPage(result)) businesses.set(business.id, business);
+    if (params?.page !== undefined || !result.pagination?.hasNext) break;
+  }
+  return [...businesses.values()];
+}
+
+function mapBusinessPage(result: DiscoveryData): BusinessSummary[] {
   const catalog = { data: result.catalog };
   const memberships = { data: result.memberships };
   const activity = { data: result.activity };
@@ -379,7 +387,8 @@ export async function getBusinessDetail(slug: string): Promise<BusinessDetail> {
     if (!business) throw new Error("No encontramos este comercio.");
     return demoDetail(business);
   }
-  const result = await discoveryApi<DiscoveryDetail>(`/discovery/${slug}/`);
+  const phase = process.env.EXPO_PUBLIC_LOYLOOP_PHASE === "v1" ? "?phase=v1" : "";
+  const result = await discoveryApi<DiscoveryDetail>(`/discovery/${slug}/${phase}`);
   const bRow = result.business;
   const business: BusinessSummary | undefined = bRow
     ? {
@@ -396,6 +405,7 @@ export async function getBusinessDetail(slug: string): Promise<BusinessDetail> {
         pointsToVip: null,
         isMember: Boolean(bRow.is_member ?? result.membership),
         isAvailable: bRow.is_available ?? true,
+        customerSegment: bRow.customer_segment ?? undefined,
       }
     : (await getBusinesses()).find((b) => b.slug === slug);
   if (!business) throw new Error("No encontramos este comercio.");
@@ -442,7 +452,7 @@ export async function getBusinessDetail(slug: string): Promise<BusinessDetail> {
     };
     const action: ClaimAction | undefined = stampReward
       ? "stamp_redeem"
-      : r.type === "discount"
+      : r.type === "discount" || r.type === "product"
         ? "discount_redeem"
         : undefined;
     const audienceEligible = matchesAudience(r.audience_segment);
@@ -450,7 +460,8 @@ export async function getBusinessDetail(slug: string): Promise<BusinessDetail> {
       business.isMember &&
       audienceEligible &&
       quotaAvailable &&
-      canClaimOffer(candidate, member);
+      Boolean(action) &&
+      (r.eligible ?? canClaimOffer(candidate, member));
     let meta = "";
     if (!quotaAvailable) {
       meta = "Cupo agotado";
@@ -475,7 +486,7 @@ export async function getBusinessDetail(slug: string): Promise<BusinessDetail> {
       available,
       eligibleForAudience: audienceEligible,
       meta,
-      action: business.isMember && audienceEligible && quotaAvailable ? action : undefined,
+      action: available ? action : undefined,
       payload: { rewardId: r.id, campaignName: r.name },
       redemptionLimit: r.redemption_limit,
       remainingCapacity: r.remaining_quota,
@@ -492,6 +503,7 @@ export async function getBusinessDetail(slug: string): Promise<BusinessDetail> {
       .filter(
         (c) =>
           ["active", "scheduled"].includes(c.status) &&
+          (c.status !== "scheduled" || Boolean(c.starts_at)) &&
           isCurrent(c.starts_at, c.ends_at),
       )
       .map((c) => {
@@ -511,7 +523,7 @@ export async function getBusinessDetail(slug: string): Promise<BusinessDetail> {
           audienceEligible &&
           quotaAvailable &&
           !c.already_redeemed &&
-          canClaimOffer(candidate, member);
+          (c.eligible ?? canClaimOffer(candidate, member));
         let meta = "";
         if (c.already_redeemed) {
           meta = "Ya canjeado";
@@ -531,13 +543,7 @@ export async function getBusinessDetail(slug: string): Promise<BusinessDetail> {
           title: c.name,
           description: c.description || "",
           available,
-          action:
-            business.isMember &&
-            audienceEligible &&
-            quotaAvailable &&
-            !c.already_redeemed
-              ? c.type
-              : undefined,
+          action: available ? c.type : undefined,
           eligibleForAudience: audienceEligible,
           meta,
           payload: {
@@ -579,16 +585,19 @@ export async function getBusinessDetail(slug: string): Promise<BusinessDetail> {
               : 0,
         };
       }),
-    locations: business.address
+    locations: result.business?.sedes ?? (business.address
       ? [{ id: business.id, name: "Sede principal", address: business.address }]
-      : [],
+      : []),
   };
 }
 export async function getRewards(): Promise<Offer[]> {
-  const businesses = await getBusinesses();
-  const details = await Promise.all(
-    businesses.filter((b) => b.isMember).map((b) => getBusinessDetail(b.slug)),
-  );
+  const businesses = await getBusinesses({ membership: "member" });
+  const details = [];
+  for (let offset = 0; offset < businesses.length; offset += 8) {
+    details.push(...await Promise.all(
+      businesses.slice(offset, offset + 8).map((business) => getBusinessDetail(business.slug)),
+    ));
+  }
   return details
     .flatMap((d) => [...d.rewards, ...d.campaigns, ...d.missions])
     .filter((offer) => offer.eligibleForAudience !== false);

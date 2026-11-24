@@ -24,7 +24,7 @@ def require_domain():
     require_cutover()
     try:
         if not MigrationRecorder(connection).migration_qs.filter(
-                app='loyalty', name='0009_domain_services').exists():
+                app='loyalty', name='0012_business_locations_and_boundary').exists():
             raise CutoverUnavailable()
     except DatabaseError:
         raise CutoverUnavailable() from None

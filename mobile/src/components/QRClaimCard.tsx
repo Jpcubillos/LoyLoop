@@ -119,14 +119,17 @@ export function QRClaimCard({
   const [attempt, setAttempt] = useState(0);
   const notified = useRef(false);
   const idempotencyKey = useRef<string>("");
+  const priorInput = useRef<typeof input>(undefined);
   useEffect(() => {
     let active = true;
     setRequest(undefined);
     setError("");
     setStatus("pending");
     notified.current = false;
+    if (priorInput.current !== input) idempotencyKey.current = "";
+    priorInput.current = input;
     if (!input) return;
-    if (!idempotencyKey.current || attempt > 0) {
+    if (!idempotencyKey.current) {
       idempotencyKey.current = `claim-${Date.now().toString(36)}-${Math.random().toString(36).substring(2, 9)}`;
     }
     setLoading(true);
@@ -319,7 +322,10 @@ export function QRClaimCard({
               </Txt>
               <Button
                 title="Generar otro QR"
-                onPress={() => setAttempt((v) => v + 1)}
+                onPress={() => {
+                  idempotencyKey.current = "";
+                  setAttempt((v) => v + 1);
+                }}
               />
             </>
           )}

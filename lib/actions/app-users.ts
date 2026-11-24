@@ -43,12 +43,19 @@ export async function updateBusinessProfile(formData:FormData) {
   if(!name) throw new Error('El nombre del comercio es obligatorio.');
   if(!category) throw new Error('La categoria es obligatoria.');
 
+  const locations = String(formData.get('locations') ?? '').split(/\r?\n/).filter(line => line.trim()).map(line => {
+    const [name, address, city = '', status = '', ...extra] = line.split('|').map(part => part.trim());
+    if (!name || !address || extra.length || (status && !['activa', 'inactiva'].includes(status.toLowerCase()))) throw new Error('Escribe cada sede como Nombre | Direcci\u00f3n | Ciudad | Estado.');
+    return { name, address, city, active: status.toLowerCase() !== 'inactiva' };
+  });
+
   await backendRequest(`/businesses/${business.id}/`,'PATCH',{
     name,
     category,
     address:address||null,
     city:city||null,
     description:description||null,
+    locations,
   });
   revalidatePath('/dashboard/configuracion');
   revalidatePath('/dashboard');

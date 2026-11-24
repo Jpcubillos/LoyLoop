@@ -7,11 +7,17 @@ import { ClaimQr } from "@/components/claim-qr";
 export function StampCard({
   currentStamps = 6,
   requiredStamps = 10,
-  message
+  message,
+  businessSlug,
+  businessName,
+  rewardName,
 }: {
   currentStamps?: number;
   requiredStamps?: number;
   message?: string;
+  businessSlug: string;
+  businessName: string;
+  rewardName: string;
 }) {
   const [open, setOpen] = useState(false);
   const total = requiredStamps;
@@ -27,7 +33,7 @@ export function StampCard({
           <Coffee className="h-5 w-5" />
         </span>
         <div className="min-w-0 flex-1">
-          <p className="truncate text-sm font-black">Cafe gratis con 10 sellos</p>
+          <p className="truncate text-sm font-black">{rewardName}</p>
           <p className="text-xs text-muted">Llevas {current} de {total} sellos</p>
           <div className="mt-2 h-1.5 rounded-full bg-slate-200">
             <div className="h-full rounded-full bg-amber-500" style={{ width: `${(current / total) * 100}%` }} />
@@ -42,7 +48,7 @@ export function StampCard({
             <div className="flex items-center justify-between">
               <div>
                 <p className="text-xs font-bold uppercase text-amber-700">Tarjeta de sellos</p>
-                <p className="mt-1 font-black text-ink">Cafe Central</p>
+                <p className="mt-1 font-black text-ink">{businessName}</p>
               </div>
               <span className="rounded-full bg-amber-100 px-3 py-1 text-xs font-black text-amber-800">
                 {current}/{total}
@@ -66,7 +72,7 @@ export function StampCard({
               })}
             </div>
             <p className="mt-4 text-xs leading-5 text-muted">
-              Completa 10 compras registradas y reclama un cafe gratis en caja.
+              Completa {total} sellos y reclama tu recompensa en caja.
             </p>
             {message && (
               <p className="mt-3 rounded-lg bg-brand-50 px-3 py-2 text-xs font-bold text-brand-700">
@@ -75,6 +81,8 @@ export function StampCard({
             )}
             <div className="mt-4 grid grid-cols-2 gap-2">
               <ClaimQr
+                businessSlug={businessSlug}
+                businessName={businessName}
                 action="stamp_add"
                 label="Sumar sello"
                 description="Este QR debe ser escaneado por el comercio despues de confirmar tu compra."
@@ -85,11 +93,13 @@ export function StampCard({
                 {current >= total ? "Maximo" : "Sumar sello"}
               </ClaimQr>
               <ClaimQr
+                businessSlug={businessSlug}
+                businessName={businessName}
                 action="stamp_redeem"
-                label="Redimir cafe gratis"
+                label={rewardName}
                 description="Este QR permite al comercio verificar que completaste la tarjeta antes de entregar el beneficio."
                 disabled={current < total}
-                disabledMessage="Completa los 10 sellos para redimir."
+                disabledMessage={`Completa los ${total} sellos para redimir.`}
                 className="btn-primary w-full text-xs disabled:cursor-not-allowed disabled:opacity-60"
               >
                 Redimir

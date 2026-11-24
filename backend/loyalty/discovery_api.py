@@ -1,13 +1,13 @@
 """Read models for discovery; private progress is always scoped to verified identity."""
 from django.shortcuts import get_object_or_404
 from django.utils import timezone
-from django.db.models import Q
+from django.db.models import Q, Sum
 from rest_framework.views import APIView
 from rest_framework.permissions import AllowAny
 from rest_framework.response import Response
 from config.authentication import SupabaseAuthentication
 from .api import ensure_customer
-from .cutover import require_cutover
+from .cutover import require_domain
 from .domain_services import segment
 from .models import (Business, BusinessMembership, LoyaltyEvent, Reward,
                      Campaign, Mission, StampCard, CustomerMission,
@@ -19,7 +19,7 @@ class DiscoveryView(APIView):
     permission_classes = [AllowAny]
 
     def get(self, request, slug=None):
-        require_cutover()
+        require_domain()
         # No customer_id/tenant supplied by clients is ever used to select progress.
         customer = ensure_customer(request.user) if request.user and request.user.is_authenticated else None
         now = timezone.now()
@@ -66,8 +66,11 @@ class DiscoveryView(APIView):
                 quota_available = (r.redemption_limit is None or redemptions_count < r.redemption_limit)
                 points_req = r.points_required or 0
                 points_eligible = (member_points >= points_req) if member else False
-                segment_eligible = (r.audience_segment == user_segment) if (customer and member) else False
-                eligible = bool(member and segment_eligible and points_eligible and quota_available)
+                segment_eligible = (not r.audience_segment or r.audience_segment == user_segment) if (customer and member) else False
+                is_stamp_reward = r.name == 'Cafe gratis con 10 sellos'
+                eligible = bool(member and segment_eligible and points_eligible and quota_available and (
+                    stamps_data and stamps_data['eligible'] if is_stamp_reward else r.type in {'discount', 'product'}
+                ))
                 condition = f"Requiere {points_req} puntos acumulados (no se descuentan)" if points_req > 0 else "Disponible para miembros"
                 rewards_list.append({
                     'id': str(r.id),
@@ -88,12 +91,14 @@ class DiscoveryView(APIView):
                 })
 
             campaigns_list = []
-            for c in Campaign.objects.filter(business=business, active=True, status__in=['active', 'scheduled']).order_by('-created_at'):
+            for c in Campaign.objects.filter(business=business, active=True, status__in=['active', 'scheduled']).filter(
+                    Q(ends_at__isnull=True) | Q(ends_at__gt=now)
+                ).order_by('-created_at'):
                 redemptions_count = CampaignRedemption.objects.filter(campaign=c).count()
                 remaining_quota = max(0, c.redemption_limit - redemptions_count) if c.redemption_limit is not None else None
                 quota_available = (c.redemption_limit is None or redemptions_count < c.redemption_limit)
                 already_redeemed = CampaignRedemption.objects.filter(campaign=c, customer=customer).exists() if customer else False
-                time_eligible = (c.status in {'active', 'scheduled'} and (c.starts_at is None or c.starts_at <= now) and (c.ends_at is None or c.ends_at > now))
+                time_eligible = ((c.status == 'active' or c.starts_at is not None) and (c.starts_at is None or c.starts_at <= now) and (c.ends_at is None or c.ends_at > now))
                 segment_eligible = (c.audience_segment == user_segment) if (customer and member) else False
                 eligible = bool(member and segment_eligible and time_eligible and quota_available and not already_redeemed)
                 condition = f"{c.discount_percent}% de descuento" if c.discount_percent else (f"+{c.reward_points} puntos" if c.reward_points else "Promoción especial")
@@ -166,19 +171,16 @@ class DiscoveryView(APIView):
                 'logo_url': business.logo_url,
                 'is_available': True,
                 'is_member': bool(member),
+                'customer_segment': user_segment,
                 'points_balance': member.points_balance if member else 0,
                 'tier': member.tier if member else 'Miembro',
                 'vip_purchase_threshold': business.vip_purchase_threshold,
                 'at_risk_days': business.at_risk_days,
                 'inactive_days': business.inactive_days,
-                'sedes': [
-                    {
-                        'id': str(business.id),
-                        'name': 'Sede Principal',
-                        'address': business.address or 'Sede Principal',
-                        'city': business.city or '',
-                    }
-                ] if business.address else [],
+                'sedes': (
+                    [{'id': str(business.id), 'name': 'Sede principal',
+                      'address': business.address, 'city': business.city or ''}] if business.address else []
+                ) + list(business.locations.filter(active=True).values('id', 'name', 'address', 'city')),
             }
 
             return Response({
@@ -249,7 +251,15 @@ class DiscoveryView(APIView):
                 'inactive_days': b.inactive_days,
             })
 
-        biz_map = {b.id: b for b in qs}
+        # Full summaries remain available for existing consumers. Paged clients
+        # can scope the summaries to the cards requested on that page.
+        biz_map = {b.id: b for b in (paginated_qs if 'page' in request.query_params else qs)}
+        segments = {}
+
+        def customer_segment(business):
+            if business.id not in segments:
+                segments[business.id] = segment(business, customer)
+            return segments[business.id]
 
         rewards_list = []
         for r in Reward.objects.filter(active=True, business_id__in=list(biz_map.keys())).order_by('-created_at'):
@@ -260,8 +270,9 @@ class DiscoveryView(APIView):
             quota_available = (r.redemption_limit is None or redemptions_count < r.redemption_limit)
             points_req = r.points_required or 0
             points_eligible = (m.points_balance >= points_req) if m else False
-            segment_eligible = (r.audience_segment == segment(b, customer)) if (customer and m) else False
-            eligible = bool(m and segment_eligible and points_eligible and quota_available)
+            segment_eligible = (not r.audience_segment or r.audience_segment == customer_segment(b)) if (customer and m) else False
+            eligible = bool(m and segment_eligible and points_eligible and quota_available and
+                            r.type in {'discount', 'product'} and r.name != 'Cafe gratis con 10 sellos')
             condition = f"Requiere {points_req} puntos acumulados (no se descuentan)" if points_req > 0 else "Disponible para miembros"
             rewards_list.append({
                 'id': str(r.id),
@@ -281,15 +292,17 @@ class DiscoveryView(APIView):
             })
 
         campaigns_list = []
-        for c in Campaign.objects.filter(active=True, status__in=['active', 'scheduled'], business_id__in=list(biz_map.keys())).order_by('-created_at'):
+        for c in Campaign.objects.filter(active=True, status__in=['active', 'scheduled'], business_id__in=list(biz_map.keys())).filter(
+                Q(ends_at__isnull=True) | Q(ends_at__gt=now)
+            ).order_by('-created_at'):
             b = biz_map[c.business_id]
             m = member_map.get(c.business_id)
             redemptions_count = CampaignRedemption.objects.filter(campaign=c).count()
             remaining_quota = max(0, c.redemption_limit - redemptions_count) if c.redemption_limit is not None else None
             quota_available = (c.redemption_limit is None or redemptions_count < c.redemption_limit)
             already_redeemed = CampaignRedemption.objects.filter(campaign=c, customer=customer).exists() if customer else False
-            time_eligible = (c.status in {'active', 'scheduled'} and (c.starts_at is None or c.starts_at <= now) and (c.ends_at is None or c.ends_at > now))
-            segment_eligible = (c.audience_segment == segment(b, customer)) if (customer and m) else False
+            time_eligible = ((c.status == 'active' or c.starts_at is not None) and (c.starts_at is None or c.starts_at <= now) and (c.ends_at is None or c.ends_at > now))
+            segment_eligible = (c.audience_segment == customer_segment(b)) if (customer and m) else False
             eligible = bool(m and segment_eligible and time_eligible and quota_available and not already_redeemed)
             condition = f"{c.discount_percent}% de descuento" if c.discount_percent else (f"+{c.reward_points} puntos" if c.reward_points else "Promoción especial")
             campaigns_list.append({
@@ -324,7 +337,7 @@ class DiscoveryView(APIView):
                 b = biz_map[ms.business_id]
                 m = member_map.get(ms.business_id)
                 time_eligible = (ms.starts_at is None or ms.starts_at <= now) and (ms.ends_at is None or ms.ends_at > now)
-                segment_eligible = (ms.audience_segment == segment(b, customer)) if (customer and m) else False
+                segment_eligible = (ms.audience_segment == customer_segment(b)) if (customer and m) else False
                 eligible = bool(m and segment_eligible and time_eligible)
                 condition = f"Meta: {ms.goal} {'compras registradas' if ms.category=='frequency' else 'acciones'} (+{ms.reward_points} pts)"
                 missions_list.append({
@@ -347,6 +360,9 @@ class DiscoveryView(APIView):
 
         return Response({
             'catalog': catalog_data,
+            'total_stamps': (StampCard.objects.filter(
+                customer=customer, active=True, business_id__in=member_map,
+            ).aggregate(total=Sum('current_stamps'))['total'] or 0) if customer else 0,
             'pagination': {
                 'page': page,
                 'pageSize': page_size,

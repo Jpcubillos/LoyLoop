@@ -3,8 +3,8 @@ import 'server-only';
 import { backendBusiness, backendRequest } from '@/lib/backend/server';
 export type ClaimAction='stamp_add'|'stamp_redeem'|'discount_redeem'|'points_boost';
 
-export async function createClaimRequest(input:{actionType:ClaimAction;businessSlug:string;payload?:Record<string,unknown>},bearer?:string) {
-  return backendRequest<{ok:boolean;code:string;manualCode?:string;expiresAt:string}>('/claim-requests/','POST',input,bearer);
+export async function createClaimRequest(input:{actionType:ClaimAction;businessSlug:string;payload?:Record<string,unknown>},bearer?:string,idempotencyKey?:string) {
+  return backendRequest<{ok:boolean;code:string;manualCode?:string;expiresAt:string}>('/claim-requests/','POST',input,bearer,idempotencyKey ? {'Idempotency-Key':idempotencyKey} : undefined);
 }
 
 export async function previewClaimRequest(code:string) {

@@ -40,7 +40,9 @@ export default function RecompensasClientePage() {
     setLoading(true);
     setError(null);
     try {
-      const res = await fetch("/api/backend/discovery/", {
+      const isV1 = process.env.NEXT_PUBLIC_LOYLOOP_PHASE === "v1" ||
+        new URLSearchParams(window.location.search).get("phase") === "v1";
+      const res = await fetch(isV1 ? "/api/backend/discovery/?phase=v1" : "/api/backend/discovery/", {
         headers: { "Cache-Control": "no-store" },
       });
       if (!res.ok) {
@@ -49,7 +51,6 @@ export default function RecompensasClientePage() {
       const discovery = await res.json();
       const rewards = discovery.rewards || [];
       const campaigns = discovery.campaigns || [];
-      const isV1 = typeof window !== "undefined" && window.location.search.includes("phase=v1");
       const missions = isV1 ? discovery.missions || [] : [];
       const memberships = discovery.memberships || [];
 
@@ -70,7 +71,7 @@ export default function RecompensasClientePage() {
           condition: r.condition || (r.points_required ? `Requiere ${r.points_required} pts acumulados (no se descuentan)` : "Para miembros"),
           remainingQuota: r.remaining_quota,
           eligible: Boolean(r.eligible),
-          actionType: r.type === "discount" ? "discount_redeem" : "stamp_redeem",
+          actionType: r.name === "Cafe gratis con 10 sellos" ? "stamp_redeem" : "discount_redeem",
           payload: { rewardId: r.id, name: r.name },
         });
       }
@@ -125,7 +126,7 @@ export default function RecompensasClientePage() {
         availableTabs,
         stats: {
           totalPoints,
-          totalStamps: 6,
+          totalStamps: discovery.total_stamps ?? 0,
           availableCount: items.filter((i) => i.eligible).length,
         },
       });
@@ -189,7 +190,7 @@ export default function RecompensasClientePage() {
               <div className="rounded-xl border border-brand-200 bg-brand-50 p-4 shadow-sm">
                 <span className="flex items-center gap-1.5 text-xs font-bold text-brand-800">
                   <Sparkles className="h-4 w-4 text-brand-600" />
-                  Puntos de nivel
+                  Puntos en tus comercios
                 </span>
                 <p className="mt-2 text-2xl font-black text-brand-950">{data.stats.totalPoints}</p>
                 <p className="text-[11px] text-brand-700 mt-0.5">Permanentes (no gastables)</p>
@@ -266,6 +267,7 @@ export default function RecompensasClientePage() {
                 const IconComponent = getBenefitIcon("", item.kind);
                 const isPromo = item.kind === "promotion";
                 const isReward = item.kind === "reward";
+                const isMission = item.kind === "mission";
 
                 return (
                   <div
@@ -333,14 +335,15 @@ export default function RecompensasClientePage() {
                         </div>
 
                         {/* Flujo de canje QR / Código Manual LL-23 */}
-                        {item.eligible ? (
+                        {item.eligible && !isMission ? (
                           <div className="mt-3 pt-2">
                             <ClaimQr
                               action={item.actionType}
                               businessName={item.businessName}
+                              businessSlug={item.businessSlug}
                               label={item.title}
                               description={`Presenta este código en ${item.businessName} para recibir tu beneficio.`}
-                              payload={{ ...item.payload, businessSlug: item.businessSlug }}
+                              payload={item.payload}
                             >
                               <span className="flex w-full items-center justify-center gap-1.5 rounded-lg bg-brand-500 py-2 text-xs font-bold text-white shadow-sm hover:bg-brand-600 cursor-pointer">
                                 <QrCode className="h-3.5 w-3.5" />
@@ -348,7 +351,7 @@ export default function RecompensasClientePage() {
                               </span>
                             </ClaimQr>
                           </div>
-                        ) : (
+                        ) : !isMission ? (
                           <div className="mt-3 pt-1">
                             <button
                               disabled
@@ -357,7 +360,7 @@ export default function RecompensasClientePage() {
                               No cumples las condiciones aún
                             </button>
                           </div>
-                        )}
+                        ) : null}
                       </div>
                     </div>
                   </div>

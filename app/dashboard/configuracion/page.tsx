@@ -14,6 +14,10 @@ export default async function ConfiguracionPage() {
   const businessSettings = await getBusinessSettings();
   const business = await getCafeCentral();
   const awardRules = await getBusinessAwardRules();
+  const statusLabels: Record<string, string> = {
+    active: "Activo", trial: "En prueba", suspended: "Suspendido",
+    cancelled: "Cancelado", inactive: "Inactivo",
+  };
 
   return (
     <>
@@ -33,7 +37,7 @@ export default async function ConfiguracionPage() {
                 <h2 className="font-black">Datos del comercio</h2>
               </div>
               <span className="rounded-full bg-emerald-50 px-2.5 py-1 text-xs font-bold text-emerald-700">
-                Estado: Activo
+                Estado: {statusLabels[business?.status ?? ""] ?? "Sin confirmar"}
               </span>
             </div>
             <div className="grid gap-4 md:grid-cols-2">
@@ -42,7 +46,7 @@ export default async function ConfiguracionPage() {
                 <input
                   name="name"
                   className="rounded-lg border border-line bg-slate-50 px-3 py-2 font-normal"
-                  defaultValue={business?.name ?? "Café Central"}
+                  defaultValue={business?.name ?? ""}
                   required
                 />
               </label>
@@ -51,7 +55,7 @@ export default async function ConfiguracionPage() {
                 <input
                   name="category"
                   className="rounded-lg border border-line bg-slate-50 px-3 py-2 font-normal"
-                  defaultValue={business?.category ?? "Cafetería"}
+                  defaultValue={business?.category ?? ""}
                   required
                 />
               </label>
@@ -60,7 +64,7 @@ export default async function ConfiguracionPage() {
                 <input
                   name="address"
                   className="rounded-lg border border-line bg-slate-50 px-3 py-2 font-normal"
-                  defaultValue={business?.address ?? "Cra. 7 #45-12"}
+                  defaultValue={business?.address ?? ""}
                 />
               </label>
               <label className="grid gap-1 text-sm font-bold">
@@ -68,7 +72,7 @@ export default async function ConfiguracionPage() {
                 <input
                   name="city"
                   className="rounded-lg border border-line bg-slate-50 px-3 py-2 font-normal"
-                  defaultValue={business?.city ?? "Bogotá"}
+                  defaultValue={business?.city ?? ""}
                 />
               </label>
             </div>
@@ -78,7 +82,17 @@ export default async function ConfiguracionPage() {
                 name="description"
                 rows={3}
                 className="rounded-lg border border-line bg-slate-50 px-3 py-2 font-normal text-sm"
-                defaultValue={business?.description ?? "Café de especialidad, postres y recompensas para clientes frecuentes."}
+                defaultValue={business?.description ?? ""}
+              />
+            </label>
+            <label className="mt-4 grid gap-1 text-sm font-bold">
+              Sedes adicionales
+              <span className="font-normal text-muted">Una por línea, con el formato Nombre | Dirección | Ciudad | Activa o Inactiva.</span>
+              <textarea
+                name="locations"
+                rows={3}
+                className="rounded-lg border border-line bg-slate-50 px-3 py-2 font-normal"
+                defaultValue={business?.locations?.map(({ name, address, city, active }) => [name, address, city, active ? "Activa" : "Inactiva"].join(" | ")).join("\n")}
               />
             </label>
             <div className="mt-4 flex justify-end">

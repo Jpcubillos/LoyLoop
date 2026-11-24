@@ -18,5 +18,7 @@ export default async function CommerceDetailPage({
 
   const profile = await getCommerceProfile(slug, query?.phase);
 
+  if (!profile) notFound();
+
   return <CommerceProfileView initialProfile={profile} />;
 }

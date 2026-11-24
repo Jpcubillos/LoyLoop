@@ -22,7 +22,7 @@ from rest_framework.test import APIClient as DRFClient
 from config.authentication import Principal
 from loyalty.models import (ActivityReceipt, AppUser, Business, BusinessMembership,
     BusinessPlanAssignment, Campaign, CampaignRedemption, ClaimRequest, CustomerIdentity,
-    CustomerProfile, IdentityChallenge, LoyaltyEvent, PlatformBusinessApprover,
+    CustomerProfile, IdentityChallenge, LoyaltyEvent, Mission, PlatformBusinessApprover,
     Reward, StampCard, StampCompletion, RewardRedemption, BusinessAwardRule)
 
 assert connection.settings_dict['NAME'] == 'loyloop_ll235'
@@ -54,7 +54,7 @@ def main():
             cursor.execute('SELECT 1 FROM pg_roles WHERE rolname=%s',[role])
             if cursor.fetchone() is None:
                 cursor.execute('CREATE ROLE '+role+' NOLOGIN')
-        for table in ('activity_receipts','identity_challenges','stamp_completions','business_plan_assignments','reward_redemptions','business_award_rules'):
+        for table in ('activity_receipts','identity_challenges','stamp_completions','business_plan_assignments','reward_redemptions','business_award_rules','business_locations'):
             cursor.execute('SELECT has_table_privilege(%s,%s,%s)', ['authenticated','public.'+table,'INSERT'])
             assert cursor.fetchone()[0] is False
             cursor.execute('SELECT has_table_privilege(%s,%s,%s)', ['loyloop_backend','public.'+table,'INSERT'])
@@ -103,10 +103,24 @@ def main():
         'category': 'Restaurante',
         'address': 'Calle 100 #15-20, Bogota',
         'city': 'Bogota',
-        'description': 'Programa oficial de fidelizacion'
+        'description': 'Programa oficial de fidelizacion',
+        'locations': [
+            {'name': 'Sede Norte', 'address': 'Calle 98', 'city': 'Bogota'},
+            {'name': 'Sede cerrada', 'address': 'Calle 23', 'active': False},
+        ]
     }, format='json')
     assert patch_res.status_code == 200, patch_res.data
     assert patch_res.data['name'] == 'Updated Business Name'
+    saved_location = next(row for row in patch_res.data['locations'] if row['active'])
+    assert saved_location['name'] == 'Sede Norte'
+    discovery = client.get(f'/api/discovery/{business.slug}/')
+    assert discovery.status_code == 200, discovery.data
+    assert [location['name'] for location in discovery.data['business']['sedes']] == [
+        'Sede principal', 'Sede Norte']
+    repeated = client.patch(biz_url, {'locations': [
+        {'name': 'Sede Norte', 'address': 'Calle 98', 'city': 'Bogota'}]}, format='json')
+    assert repeated.status_code == 200, repeated.data
+    assert repeated.data['locations'][0]['id'] == saved_location['id']
     assert patch_res.data['address'] == 'Calle 100 #15-20, Bogota'
     business.refresh_from_db()
     assert business.name == 'Updated Business Name'
@@ -159,25 +173,39 @@ def main():
     repeat=client.post('/api/v1/claims/',{'actionType':'stamp_redeem',
         'businessSlug':'domain-fixture','payload':{}},format='json',HTTP_IDEMPOTENCY_KEY='claim-test-001')
     assert repeat.status_code==200 and repeat.data['code']==claim.data['code']
+    assert repeat.data['manualCode'] == claim.data['manualCode']
+    grouped_code = ' '.join(claim.data['manualCode'][i:i+4] for i in range(0, 16, 4))
     assert client.post('/api/v1/claims/',{'actionType':'stamp_add',
         'businessSlug':'domain-fixture','payload':{}},format='json',HTTP_IDEMPOTENCY_KEY='claim-test-001').status_code==409
     client.force_authenticate(actors['cashier'])
     route=f'/api/v1/businesses/{business.id}/validate-claim/'
     preview_route=f'/api/v1/businesses/{business.id}/claims/preview/'
-    preview=client.post(preview_route,{'code':claim.data['manualCode']},format='json')
+    preview=client.post(preview_route,{'code':grouped_code},format='json')
     assert preview.status_code==200,preview.data
     assert preview.data['customerName']=='Customer' and preview.data['canConfirm'] is True
     membership.refresh_from_db();card.refresh_from_db()
-    assert membership.points_balance==195 and card.current_stamps==10
+    assert membership.points_balance==195 and card.current_stamps==card.required_stamps
     client.force_authenticate(actors['customer'])
     assert client.post(preview_route,{'code':claim.data['manualCode']},format='json').status_code==403
     client.force_authenticate(actors['cashier'])
-    assert client.post(route,{'code':claim.data['manualCode']},format='json').status_code==200
+    assert client.post(route,{'code':grouped_code},format='json').status_code==200
     assert client.post(route,{'code':claim.data['code']},format='json').status_code==409
     assert client.post(preview_route,{'code':claim.data['manualCode']},format='json').status_code==409
     membership.refresh_from_db();card.refresh_from_db()
     assert membership.points_balance==195 and card.current_stamps==0
     assert StampCompletion.objects.filter(card=card).count()==1
+    client.force_authenticate(actors['customer'])
+    fresh = client.post('/api/v1/claims/', {'actionType':'stamp_add', 'businessSlug':business.slug, 'payload':{}},
+                        format='json', HTTP_IDEMPOTENCY_KEY='claim-preview-no-card')
+    assert fresh.status_code == 201, fresh.data
+    original_name = card.reward_name
+    card.reward_name = 'Fixture card outside preview'; card.save(update_fields=['reward_name'])
+    client.force_authenticate(actors['cashier'])
+    count = StampCard.objects.count()
+    first_preview = client.post(preview_route, {'code':fresh.data['manualCode']}, format='json')
+    assert first_preview.status_code == 200 and StampCard.objects.count() == count, first_preview.data
+    card.reward_name = original_name; card.save(update_fields=['reward_name'])
+
 
     # Capacity is rechecked while the reward row is locked; no local points spent.
     reward=Reward.objects.create(business=business,name='Free item',type='product',
@@ -322,7 +350,7 @@ def main():
     client.force_authenticate(actors['cashier'])
     membership.refresh_from_db()
     prev_points = membership.points_balance  # 195
-    act_data = {'membershipId': str(membership.id), 'pointsAwarded': 25, 'stampsAdded': 0, 'reason': 'Rule-based purchase'}
+    act_data = {'membershipId': str(membership.id), 'stampsAdded': 0, 'reason': 'Rule-based purchase'}
     act_res = client.post(activity_url, act_data, format='json', HTTP_IDEMPOTENCY_KEY='receipt-v2-001')
     assert act_res.status_code == 201, act_res.data
     assert act_res.data['ruleVersion'] == 2
@@ -347,6 +375,11 @@ def main():
     old_receipt = ActivityReceipt.objects.get(pk=receipt_id)
     assert old_receipt.rule_version == 2
     assert old_receipt.points_awarded == 25
+    client.force_authenticate(actors['cashier'])
+    retry = client.post(activity_url, act_data, format='json', HTTP_IDEMPOTENCY_KEY='receipt-v2-001')
+    assert retry.status_code == 200 and retry.data['id'] == receipt_id, retry.data
+    assert retry.data['ruleVersion'] == 2 and retry.data['pointsAwarded'] == 25
+
     membership.refresh_from_db()
     assert membership.points_balance == 220
 
@@ -380,9 +413,9 @@ def main():
     BusinessPlanAssignment.objects.create(business=inactive_biz, plan_code='STARTER', status='suspended', updated_by=actors['owner'].id)
 
     # Anonymous discovery
-    anon_client = DRFClient()
+    anon_client = Client(HTTP_HOST='localhost')
     disc_anon = anon_client.get('/api/discovery/')
-    assert disc_anon.status_code == 200
+    assert disc_anon.status_code == 200, disc_anon.status_code
     biz_slugs = [b['slug'] for b in disc_anon.data['catalog']]
     assert 'biz-suspended' not in biz_slugs
     assert business.slug in biz_slugs
@@ -444,6 +477,25 @@ def main():
         assert 'business_name' in r_item
     disc_benefits_v1 = client.get('/api/discovery/?phase=v1')
     assert disc_benefits_v1.status_code == 200
+
+    # Rule defaults apply on confirmed purchases, including separately counted stamps.
+    client.force_authenticate(actors['owner'])
+    saved_rule = client.put(award_url, {
+        'pointsPerPurchase': 5, 'stampsPerPurchase': 2,
+        'stampsEnabled': True, 'minPurchaseCents': 1000,
+    }, format='json')
+    assert saved_rule.status_code == 200, saved_rule.data
+    client.force_authenticate(actors['cashier'])
+    purchase = {'membershipId': str(membership.id), 'reason': 'Compra confirmada'}
+    assert client.post(activity_url, {**purchase, 'purchaseCents': 999}, format='json',
+                       HTTP_IDEMPOTENCY_KEY='purchase-minimum-test').status_code == 400
+    qualified = client.post(activity_url, {**purchase, 'purchaseCents': 1000}, format='json',
+                            HTTP_IDEMPOTENCY_KEY='purchase-minimum-test')
+    assert qualified.status_code == 201, qualified.data
+    assert qualified.data['pointsAwarded'] == 5 and qualified.data['stampsAwarded'] == 2
+    card.refresh_from_db()
+    membership.refresh_from_db()
+    assert card.current_stamps == 2 and membership.points_balance == 200
 
     # Cleanup test business
     inactive_biz.delete()

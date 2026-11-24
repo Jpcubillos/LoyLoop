@@ -38,6 +38,23 @@ class Business(models.Model):
             models.Index(fields=['slug'], name='businesses_slug_idx'),
         ]
 
+class BusinessLocation(models.Model):
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, db_default=RandomUUID())
+    business = models.ForeignKey(Business, on_delete=models.CASCADE, related_name='locations')
+    name = models.CharField(max_length=160)
+    address = models.CharField(max_length=300)
+    city = models.CharField(max_length=120, blank=True)
+    active = models.BooleanField(default=True, db_default=True)
+
+    class Meta:
+        db_table = 'business_locations'
+        ordering = ['name', 'id']
+        constraints = [
+            models.UniqueConstraint(fields=['business', 'name', 'address', 'city'],
+                                    name='business_location_details_uk'),
+        ]
+
+
 class CustomerProfile(models.Model):
     id = models.UUIDField(primary_key=True, default=uuid.uuid4, db_default=RandomUUID())
     full_name = models.TextField()

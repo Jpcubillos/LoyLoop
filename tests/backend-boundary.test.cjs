@@ -322,6 +322,8 @@ test('benefits catalog filters Todos, Recompensas, Promociones without duplicate
   assert.equal(mvpBenefits.items.length, 2);
   assert.equal(mvpBenefits.items[0].kind, 'reward');
   assert.equal(mvpBenefits.items[0].eligible, true);
+  assert.equal(mvpBenefits.items[0].actionType, 'discount_redeem');
+  assert.equal(mvpBenefits.stats.totalStamps, 0);
   assert.equal(mvpBenefits.items[1].kind, 'promotion');
   assert.equal(mvpBenefits.items[1].eligible, false);
 
@@ -337,3 +339,28 @@ test('benefits catalog filters Todos, Recompensas, Promociones without duplicate
 
 
 
+
+test('web claim issuance retains the selected commerce and idempotency key', async () => {
+  const { state, load } = fixture();
+  state.token = 'customer-session';
+  const route = load('app/api/claim-requests/route.ts');
+  const body = { actionType: 'discount_redeem', businessSlug: 'otro-comercio', payload: { rewardId: 'item-1' } };
+  const response = await route.POST(new Request('https://admin.example/api/claim-requests', {
+    method: 'POST',
+    headers: { Origin: 'https://admin.example', 'Idempotency-Key': 'retry-same-claim' },
+    body: JSON.stringify(body),
+  }));
+  assert.equal(response.status, 200);
+  assert.equal(state.calls[0].options.headers['Idempotency-Key'], 'retry-same-claim');
+  assert.deepEqual(JSON.parse(state.calls[0].options.body), body);
+});
+
+test('commerce detail reports 404 without replacing it with demo data', async () => {
+  const { state, load } = fixture();
+  state.token = 'customer-session';
+  state.status = 404;
+  const { getCommerceProfile } = load('lib/data/customer.ts');
+  assert.equal(await getCommerceProfile('missing-business'), null);
+  state.status = 503;
+  await assert.rejects(getCommerceProfile('missing-business'), error => error.status === 503);
+});

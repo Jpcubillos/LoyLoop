@@ -36,6 +36,7 @@ export type Quota = {
 
 export type DiscoveryData = {
   catalog: CatalogueRow[];
+  pagination?: { hasNext: boolean };
   memberships: MembershipRow[];
   activity: ActivityRow[];
   rewards: PreviewRow[];
@@ -48,6 +49,7 @@ export type DiscoveryDetail = {
     is_member?: boolean;
     points_balance?: number;
     tier?: string;
+    customer_segment?: 'inactive' | 'at_risk' | 'vip' | 'active' | null;
     sedes?: Array<{ id: string; name: string; address: string; city?: string }>;
   };
   stamps: {

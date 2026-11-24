@@ -1,4 +1,4 @@
-import { usesDjango, pageRequest as backendRequest } from "@/lib/backend/server";
+import { BackendError, usesDjango, pageRequest as backendRequest } from "@/lib/backend/server";
 import { supabase } from "@/lib/supabase/client";
 
 const db = supabase as any;
@@ -559,7 +559,7 @@ export type CommerceProfile = {
   history: Array<[string, string, string]>;
 };
 
-export async function getCommerceProfile(slug: string, phase?: string): Promise<CommerceProfile> {
+export async function getCommerceProfile(slug: string, phase?: string): Promise<CommerceProfile | null> {
   if (usesDjango) {
     try {
       const qs = phase ? `?phase=${encodeURIComponent(phase)}` : "";
@@ -636,8 +636,9 @@ export async function getCommerceProfile(slug: string, phase?: string): Promise<
           formatEventValue(ev.points_delta || 0, ev.credit_delta_cents || 0)
         ]),
       };
-    } catch {
-      // Fallback below
+    } catch (error) {
+      if (error instanceof BackendError && error.status === 404) return null;
+      throw error;
     }
   }
 
@@ -759,7 +760,7 @@ export async function getCustomerBenefits(phase?: string): Promise<CustomerBenef
           condition: r.condition || (r.points_required ? `${r.points_required} pts requeridos` : "Para miembros"),
           remainingQuota: r.remaining_quota,
           eligible: Boolean(r.eligible),
-          actionType: r.type === "discount" ? "discount_redeem" : "stamp_redeem",
+          actionType: r.name === "Cafe gratis con 10 sellos" ? "stamp_redeem" : "discount_redeem",
           payload: { rewardId: r.id, name: r.name },
         });
       }
@@ -812,12 +813,12 @@ export async function getCustomerBenefits(phase?: string): Promise<CustomerBenef
         availableTabs,
         stats: {
           totalPoints,
-          totalStamps: 6,
+          totalStamps: data.total_stamps ?? 0,
           availableCount,
         },
       };
-    } catch {
-      // Fallback
+    } catch (error) {
+      throw error;
     }
   }
 

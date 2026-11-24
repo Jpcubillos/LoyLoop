@@ -8,7 +8,9 @@ import json
 import re
 import secrets
 from datetime import timedelta
-from uuid import UUID
+from uuid import UUID, uuid4
+
+from django.utils.crypto import constant_time_compare, salted_hmac
 
 from django.db import connection, transaction
 from django.db.models import F, Case, When
@@ -58,12 +60,13 @@ def segment(business, customer):
     return 'vip' if visits.count() >= business.vip_purchase_threshold else 'active'
 
 
-def eligible_campaign(business, customer, action, campaign_id):
+def eligible_campaign(business, customer, action, campaign_id, *, lock=True):
     try:
         campaign_id = UUID(str(campaign_id))
     except (ValueError, TypeError):
         invalid('Selecciona una promocion valida.')
-    campaign = get_object_or_404(Campaign.objects.select_for_update(),
+    queryset = Campaign.objects.select_for_update() if lock else Campaign.objects.all()
+    campaign = get_object_or_404(queryset,
         pk=campaign_id, business=business)
     now = timezone.now()
     if (not campaign.active or campaign.status not in {'active','scheduled'}
@@ -79,15 +82,18 @@ def eligible_campaign(business, customer, action, campaign_id):
     return campaign
 
 
-def eligible_reward(business, customer, reward_id, points):
+def eligible_reward(business, customer, reward_id, points, *, lock=True):
     try:
         reward_id = UUID(str(reward_id))
     except (ValueError, TypeError):
         invalid('Selecciona un beneficio valido.')
-    reward = get_object_or_404(Reward.objects.select_for_update(),
+    queryset = Reward.objects.select_for_update() if lock else Reward.objects.all()
+    reward = get_object_or_404(queryset,
         pk=reward_id, business=business)
     # points_required is only a minimum eligibility threshold, NOT a price.
-    if (not reward.active or reward.audience_segment != segment(business, customer)
+    if (not reward.active or reward.type not in {'product', 'discount'}
+            or reward.name == 'Cafe gratis con 10 sellos'
+            or reward.audience_segment and reward.audience_segment != segment(business, customer)
             or points < (reward.points_required or 0)
             or reward.redemption_limit is not None and
                 RewardRedemption.objects.filter(reward=reward).count() >= reward.redemption_limit):
@@ -95,10 +101,13 @@ def eligible_reward(business, customer, reward_id, points):
     return reward
 
 
-def stamp_card(business, customer, create=False):
+def stamp_card(business, customer, create=False, *, lock=True, allow_missing=False):
     # Legacy card naming/shape preserved until the dedicated stamp-program HU.
     fields = dict(business=business, customer=customer, reward_name='Cafe gratis con 10 sellos')
-    card = StampCard.objects.select_for_update().filter(**fields).first()
+    queryset = StampCard.objects.select_for_update() if lock else StampCard.objects.all()
+    card = queryset.filter(**fields).first()
+    if card is None and allow_missing:
+        return StampCard(**fields)
     if card is None and create:
         card = StampCard.objects.create(**fields)
     if not card or not card.active:
@@ -133,7 +142,7 @@ def compute_member_tier(points):
 def get_active_award_rule(business):
     rule = BusinessAwardRule.objects.filter(business=business, active=True).order_by('-version').first()
     if not rule:
-        rule = BusinessAwardRule.objects.create(
+        rule = BusinessAwardRule(
             business=business, points_per_purchase=10, stamps_per_purchase=1,
             stamps_enabled=True, min_purchase_cents=0, version=1, active=True
         )
@@ -148,10 +157,10 @@ def set_business_award_rule(*, business, points_per_purchase, stamps_per_purchas
         invalid('Sellos por compra fuera de rango.')
     if not (points_per_purchase or (stamps_enabled and stamps_per_purchase)):
         invalid('La regla debe otorgar puntos o sellos.')
-    current = BusinessAwardRule.objects.select_for_update().filter(business=business, active=True).order_by('-version').first()
-    new_version = (current.version + 1) if current else 1
-    if current:
-        BusinessAwardRule.objects.filter(business=business, active=True).update(active=False)
+    Business.objects.select_for_update().get(pk=business.pk)
+    latest = BusinessAwardRule.objects.filter(business=business).order_by('-version').first()
+    new_version = (latest.version + 1) if latest else 2
+    BusinessAwardRule.objects.filter(business=business, active=True).update(active=False)
     rule = BusinessAwardRule.objects.create(
         business=business,
         points_per_purchase=points_per_purchase,
@@ -169,7 +178,7 @@ def set_business_award_rule(*, business, points_per_purchase, stamps_per_purchas
 
 @transaction.atomic
 def record_confirmed_activity(*, business, membership_id, actor_id, reference,
-                              points=None, stamps=None, card_id=None, reason=''):
+                              points=None, stamps=None, card_id=None, reason='', purchase_cents=None):
     """A verified merchant records ONE externally confirmed activity.
 
     The business+reference constraint and advisory key lock serialize duplicate
@@ -178,13 +187,20 @@ def record_confirmed_activity(*, business, membership_id, actor_id, reference,
     Rules are versioned per business; changes never alter historical records.
     """
     reference = _reference(reference)
+    # Resolve a replay against the original award, even if rule defaults changed.
+    with connection.cursor() as cursor:
+        cursor.execute('SELECT pg_advisory_xact_lock(hashtextextended(%s, 73))',
+                       [str(business.pk) + ':' + reference])
+    existing = ActivityReceipt.objects.filter(business=business, reference=reference).first()
     active_rule = get_active_award_rule(business)
     rule_version = active_rule.version
 
     if points is None:
-        points = active_rule.points_per_purchase
+        points = existing.points_awarded if existing else active_rule.points_per_purchase
     if stamps is None:
-        stamps = active_rule.stamps_per_purchase if active_rule.stamps_enabled else 0
+        stamps = existing.stamps_awarded if existing else (
+            active_rule.stamps_per_purchase if active_rule.stamps_enabled else 0
+        )
 
     if not isinstance(points, int) or isinstance(points, bool) or not 0 <= points <= 100000:
         invalid('Puntos fuera de rango.')
@@ -194,7 +210,7 @@ def record_confirmed_activity(*, business, membership_id, actor_id, reference,
         invalid('La actividad debe acreditar puntos o sellos.')
     if not isinstance(reason, str) or not 5 <= len(reason.strip()) <= 200:
         invalid('Indica el motivo de la actividad confirmada (5-200 caracteres).')
-    if stamps and card_id is None or not stamps and card_id is not None:
+    if not stamps and card_id is not None:
         invalid('La tarjeta debe indicarse solamente cuando se acrediten sellos.')
     try:
         member_id = UUID(str(membership_id))
@@ -203,22 +219,22 @@ def record_confirmed_activity(*, business, membership_id, actor_id, reference,
         invalid('Identificador no valido.')
     payload = {'membership_id': str(member_id), 'points': points, 'stamps': stamps,
                'card_id': str(card_uuid) if card_uuid else None, 'reason': reason.strip()}
+    if purchase_cents is not None:
+        payload['purchase_cents'] = purchase_cents
     fingerprint = _fingerprint(payload)
-    # Tenant-qualified hash; unique DB constraint is final enforcement layer.
-    with connection.cursor() as cursor:
-        cursor.execute('SELECT pg_advisory_xact_lock(hashtextextended(%s, 73))',
-                       [str(business.pk) + ':' + reference])
-    existing = ActivityReceipt.objects.filter(business=business, reference=reference).first()
     if existing:
         if existing.fingerprint != fingerprint:
             raise Conflict('La referencia pertenece a una actividad diferente.')
         return existing, False
+    if active_rule.min_purchase_cents and (purchase_cents or 0) < active_rule.min_purchase_cents:
+        invalid('El importe de la compra no alcanza el minimo de la regla vigente.')
     member = get_object_or_404(BusinessMembership.objects.select_for_update(),
                                pk=member_id, business=business)
     card = None
     if stamps:
-        card = get_object_or_404(StampCard.objects.select_for_update(), pk=card_uuid,
-                                 business=business, customer_id=member.customer_id, active=True)
+        card = (get_object_or_404(StampCard.objects.select_for_update(), pk=card_uuid,
+                                  business=business, customer_id=member.customer_id, active=True)
+                if card_uuid else stamp_card(business, member.customer, create=True))
         if card.current_stamps + stamps > card.required_stamps:
             invalid('Los sellos exceden el limite de la tarjeta; confirma primero el canje.')
     if points:
@@ -235,7 +251,8 @@ def record_confirmed_activity(*, business, membership_id, actor_id, reference,
     event = LoyaltyEvent.objects.create(business=business, customer_id=member.customer_id,
         event_type='purchase', points_delta=points,
         metadata={'reference': reference, 'stamps_awarded': stamps, 'rule_version': rule_version,
-                  'stamp_card_id': str(card_uuid) if card_uuid else None, 'reason': reason.strip()})
+                  'stamp_card_id': str(card.id) if card else None, 'reason': reason.strip(),
+                  'purchase_cents': purchase_cents})
     receipt = ActivityReceipt.objects.create(business=business, customer_id=member.customer_id,
         event=event, reference=reference, fingerprint=fingerprint, actor_id=actor_id,
         points_awarded=points, stamps_awarded=stamps, card=card, rule_version=rule_version)
@@ -267,6 +284,9 @@ def reverse_confirmed_activity(*, business, receipt_id, actor_id, reason=''):
     if receipt.reversed_at is not None:
         raise Conflict('Esta actividad ya fue reversada.')
     member = get_object_or_404(BusinessMembership.objects.select_for_update(), business=business, customer_id=receipt.customer_id)
+    if receipt.stamps_awarded and receipt.card_id and StampCompletion.objects.filter(
+            card_id=receipt.card_id, created_at__gte=receipt.created_at).exists():
+        raise Conflict('Los sellos de esta actividad ya forman parte de una tarjeta canjeada.')
     if receipt.points_awarded:
         member.points_balance = Case(
             When(points_balance__gte=receipt.points_awarded, then=F('points_balance') - receipt.points_awarded),
@@ -336,6 +356,26 @@ def consume_identification(*, business, operator_id, submitted_code):
             'tier': member.tier, 'pointsAccumulated': member.points_balance}
 
 
+def _claim_manual_code(claim_id):
+    digest = salted_hmac('loyloop.claim.manual.v1', str(claim_id), algorithm='sha256').hexdigest()
+    return f'{int(digest, 16) % 10**16:016d}'
+
+
+def _claim_by_code(business, code, *, lock):
+    if not isinstance(code, str) or not 1 <= len(code.strip()) <= 128:
+        invalid('Ingresa un codigo valido.')
+    normalized = code.strip().upper()
+    queryset = ClaimRequest.objects.select_for_update() if lock else ClaimRequest.objects.all()
+    claim = queryset.filter(code=normalized, business=business).first()
+    manual = re.sub(r'[ -]', '', normalized)
+    if claim is None and re.fullmatch(r'[0-9]{16}', manual):
+        claim = queryset.filter(manual_code_hash=_digest(manual), business=business).first()
+    if claim is None:
+        from django.http import Http404
+        raise Http404()
+    return claim
+
+
 def _claim_payload(action, payload, business, customer, membership):
     if not isinstance(payload, dict):
         invalid('La solicitud no es valida.')
@@ -343,8 +383,6 @@ def _claim_payload(action, payload, business, customer, membership):
         if payload.get('campaignId'):
             invalid('Selecciona un unico beneficio.')
         reward = eligible_reward(business, customer, payload['rewardId'], membership.points_balance)
-        if reward.type not in {'discount', 'product'}:
-            invalid('Este beneficio requiere otro tipo de validacion.')
         return {'rewardId': str(reward.id)}
     if action in {'discount_redeem','points_boost'}:
         campaign = eligible_campaign(business, customer, action, payload.get('campaignId'))
@@ -378,11 +416,15 @@ def issue_claim(*, business, customer, action, payload, actor_id, idempotency_ke
                 {'campaignId': str(raw_id)})
             if existing.request_fingerprint != _fingerprint({'action':action,'payload':same_payload}):
                 raise Conflict('La referencia de canje ya se utilizo para otra solicitud.')
-            return existing, False, None
+            manual = _claim_manual_code(existing.id)
+            if not constant_time_compare(existing.manual_code_hash or '', _digest(manual)):
+                manual = None  # Claims issued before the derivation retain their QR code.
+            return existing, False, manual
     safe_payload = _claim_payload(action, payload, business, customer, membership)
     fingerprint = _fingerprint({'action': action, 'payload': safe_payload})
-    raw_manual = ''.join(str(secrets.randbelow(10)) for _ in range(16))
-    claim = ClaimRequest.objects.create(business=business, customer=customer,
+    claim_id = uuid4()
+    raw_manual = _claim_manual_code(claim_id)
+    claim = ClaimRequest.objects.create(id=claim_id, business=business, customer=customer,
         action_type=action, payload=safe_payload,
         code=secrets.token_hex(12).upper(), manual_code_hash=_digest(raw_manual),
         idempotency_key=idempotency_key, request_fingerprint=fingerprint,
@@ -394,8 +436,6 @@ def issue_claim(*, business, customer, action, payload, actor_id, idempotency_ke
 def claim_result(claim, manual_code=None):
     result = {'ok': True, 'code': claim.code, 'expiresAt': claim.expires_at.isoformat(),
               'status': claim.status}
-    # Manual code cannot be recovered from a one-way hash on retries.
-    # The stable QR code is always returned and is also accepted for manual entry.
     if manual_code:
         result['manualCode'] = manual_code
     return result
@@ -403,18 +443,7 @@ def claim_result(claim, manual_code=None):
 
 @transaction.atomic
 def confirm_claim(*, business, code, actor_id):
-    if not isinstance(code,str) or not 1 <= len(code.strip()) <= 128:
-        invalid('Ingresa un codigo valido.')
-    normalized = code.strip().upper()
-    # QR code is the legacy stable code; numeric entry uses a hash.
-    claim = ClaimRequest.objects.select_for_update().filter(
-        code=normalized,business=business).first()
-    if claim is None and normalized.isdigit() and len(normalized) == 16:
-        claim = ClaimRequest.objects.select_for_update().filter(
-            manual_code_hash=_digest(normalized), business=business).first()
-    if claim is None:
-        from django.http import Http404
-        raise Http404()
+    claim = _claim_by_code(business, code, lock=True)
     if claim.status != 'pending':
         raise Conflict('Este QR ya fue procesado.')
     if claim.expires_at <= timezone.now():
@@ -447,8 +476,6 @@ def confirm_claim(*, business, code, actor_id):
     elif claim.action_type == 'discount_redeem' and claim.payload.get('rewardId'):
         reward = eligible_reward(business, claim.customer, claim.payload['rewardId'],
                                  membership.points_balance)
-        if reward.type not in {'discount', 'product'}:
-            invalid('Este beneficio requiere otro tipo de validacion.')
         RewardRedemption.objects.create(reward=reward, claim=claim, business=business,
                                         customer=claim.customer, confirmed_by=actor_id)
         event = 'reward_redeem'
@@ -466,6 +493,9 @@ def confirm_claim(*, business, code, actor_id):
     if points:
         membership.points_balance = F('points_balance') + points
         membership.save(update_fields=['points_balance'])
+        membership.refresh_from_db(fields=['points_balance'])
+        membership.tier = compute_member_tier(membership.points_balance)
+        membership.save(update_fields=['tier'])
     LoyaltyEvent.objects.create(business=business, customer=claim.customer, event_type=event,
                                 points_delta=points, metadata={**metadata, 'claim_id': str(claim.id)})
     claim.status = 'approved'
@@ -477,20 +507,10 @@ def confirm_claim(*, business, code, actor_id):
 
 
 def preview_claim(*, business, code):
-    if not isinstance(code, str) or not 1 <= len(code.strip()) <= 128:
-        invalid('Ingresa un codigo valido.')
-    normalized = code.strip().upper()
-    claim = ClaimRequest.objects.filter(code=normalized, business=business).first()
-    if claim is None and normalized.isdigit() and len(normalized) == 16:
-        claim = ClaimRequest.objects.filter(manual_code_hash=_digest(normalized), business=business).first()
-    if claim is None:
-        from django.http import Http404
-        raise Http404()
+    claim = _claim_by_code(business, code, lock=False)
     if claim.status != 'pending':
         raise Conflict('Este codigo ya fue procesado.')
     if claim.expires_at <= timezone.now():
-        claim.status = 'expired'
-        claim.save(update_fields=['status'])
         raise Conflict('El codigo ha expirado.')
 
     membership = BusinessMembership.objects.filter(business=business, customer_id=claim.customer_id).first()
@@ -500,15 +520,20 @@ def preview_claim(*, business, code):
     benefit_title = 'Beneficio'
     detail = ''
     if claim.action_type in {'stamp_add', 'stamp_redeem'}:
-        card = stamp_card(business, claim.customer, create=False)
+        adding_stamp = claim.action_type == 'stamp_add'
+        card = stamp_card(business, claim.customer, lock=False, allow_missing=adding_stamp)
+        if adding_stamp and card.current_stamps >= card.required_stamps:
+            invalid('La tarjeta esta completa; confirma primero el canje.')
+        if not adding_stamp and card.current_stamps < card.required_stamps:
+            invalid('La tarjeta todavia no esta completa.')
         benefit_title = 'Sumar sello' if claim.action_type == 'stamp_add' else 'Redimir tarjeta'
         detail = f"{card.current_stamps}/{card.required_stamps} sellos ({card.reward_name})"
     elif claim.action_type == 'discount_redeem' and claim.payload.get('rewardId'):
-        reward = eligible_reward(business, claim.customer, claim.payload['rewardId'], membership.points_balance)
+        reward = eligible_reward(business, claim.customer, claim.payload['rewardId'], membership.points_balance, lock=False)
         benefit_title = reward.name
         detail = reward.description or f"Recompensa ({reward.type})"
     else:
-        campaign = eligible_campaign(business, claim.customer, claim.action_type, claim.payload.get('campaignId'))
+        campaign = eligible_campaign(business, claim.customer, claim.action_type, claim.payload.get('campaignId'), lock=False)
         benefit_title = campaign.name
         detail = f"{campaign.discount_percent}% de descuento" if campaign.discount_percent else f"+{campaign.reward_points} puntos"
 

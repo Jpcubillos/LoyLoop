@@ -219,6 +219,9 @@ export function CommerceProfileView({
               {profile.stamps && (
                 <div className="rounded-xl border border-line bg-white p-4 shadow-sm">
                   <StampCard
+                    businessSlug={business.slug}
+                    businessName={business.name}
+                    rewardName={profile.stamps.rewardName}
                     currentStamps={profile.stamps.currentStamps}
                     requiredStamps={profile.stamps.requiredStamps}
                     message={profile.stamps.condition}
@@ -236,9 +239,9 @@ export function CommerceProfileView({
                   <ClaimQr
                     action="stamp_add"
                     businessName={business.name}
+                    businessSlug={business.slug}
                     label="Validar visita en caja"
                     description={`Presenta este código al comercio para validar tu visita.`}
-                    payload={{ action: "identify", businessSlug: business.slug }}
                   >
                     <span className="flex items-center gap-1.5 rounded-xl bg-brand-500 px-4 py-2.5 text-xs font-bold text-white shadow-sm hover:bg-brand-600 cursor-pointer">
                       <QrCode className="h-4 w-4" />

@@ -8,7 +8,7 @@ export class BackendError extends Error {
   constructor(public status:number) { super(status===401 ? 'Inicia sesion nuevamente.' : 'No pudimos completar la accion. Revisa tus permisos o los datos.'); }
 }
 
-export async function backendRequest<T>(path:string, method='GET', body?:unknown, bearer?:string):Promise<T> {
+export async function backendRequest<T>(path:string, method='GET', body?:unknown, bearer?:string, headers?:Record<string,string>):Promise<T> {
   if (!usesDjango) throw new BackendError(503);
   const publicLead=path==='/business-leads/' && method==='POST';
   const token=bearer ?? (await cookies()).get(SESSION_COOKIE)?.value;
@@ -20,7 +20,7 @@ export async function backendRequest<T>(path:string, method='GET', body?:unknown
   try {
     response=await fetch(base.origin+'/api'+path,{
       method,cache:'no-store',signal:AbortSignal.timeout(15000),
-      headers:{'Content-Type':'application/json',...(token ? {Authorization:`Bearer ${token}`} : {})},
+      headers:{...headers,'Content-Type':'application/json',...(token ? {Authorization:`Bearer ${token}`} : {})},
       ...(body===undefined ? {} : {body:JSON.stringify(body)}),
     });
   } catch { throw new BackendError(503); }

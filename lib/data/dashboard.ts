@@ -77,17 +77,29 @@ export type BusinessAwardRuleSettings = {
   effectiveFrom?: string;
 };
 
-export async function getCafeCentral() {
-  const selected = usesDjango ? await backendBusiness() : null;
-  const { data, error } = await db
-    .from("businesses")
-    .select("*")
-    .eq(selected ? "id" : "slug", selected?.id ?? "cafe-central")
-    .maybeSingle();
+type BusinessProfile = {
+  id: string;
+  name: string;
+  category: string;
+  address: string | null;
+  city: string | null;
+  description: string | null;
+  status?: string;
+  locations?: { name: string; address: string; city: string; active: boolean }[];
+  vip_purchase_threshold?: number;
+  at_risk_days?: number;
+  inactive_days?: number;
+};
 
-  if (usesDjango && error) throw new Error("No pudimos cargar el comercio.");
-  if (error || !data) return null;
-  return data;
+export async function getCafeCentral(): Promise<BusinessProfile | null> {
+  if (usesDjango) {
+    const business = await backendBusiness();
+    return backendRequest<BusinessProfile>(`/businesses/${business.id}/`, "GET");
+  }
+
+  const { data, error } = await db.from("businesses").select("*")
+    .eq("slug", "cafe-central").maybeSingle();
+  return error ? null : data;
 }
 
 export async function getBusinessSettings(): Promise<BusinessSettings> {

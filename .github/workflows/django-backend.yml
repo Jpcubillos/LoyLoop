@@ -40,7 +40,7 @@ jobs:
           python manage.py migrate --check
 
   postgres:
-    needs: [mobile-auth]
+    needs: [mobile-auth, web-boundary]
     if: ${{ always() }}
     runs-on: ubuntu-latest
     services:
@@ -65,8 +65,10 @@ jobs:
       DB_PASSWORD: isolated-ll235-only
     steps:
       - uses: actions/checkout@v4
-      - name: Require mobile authentication checks
-        run: test "${{ needs.mobile-auth.result }}" = "success"
+      - name: Require mobile and web checks
+        run: |
+          test "${{ needs.mobile-auth.result }}" = "success"
+          test "${{ needs.web-boundary.result }}" = "success"
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
@@ -136,3 +138,15 @@ jobs:
         with:
           name: ll11-auth-ui
           path: mobile/.design-reference/qa/ll11
+
+  web-boundary:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+      - run: npm ci
+      - run: npm exec tsc -- --noEmit
+      - run: npm run test:backend-boundary

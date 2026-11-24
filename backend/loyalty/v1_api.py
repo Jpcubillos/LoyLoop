@@ -18,7 +18,7 @@ from .cutover import require_domain
 from .domain_services import (invalid, strict, record_confirmed_activity,
     activity_result, issue_identification, consume_identification, audit_success,
     get_active_award_rule, set_business_award_rule, reverse_confirmed_activity)
-from .models import (ActivityReceipt, Business, BusinessMembership,
+from .models import (ActivityReceipt, Business, BusinessLocation, BusinessMembership,
     BusinessPlanAssignment, CustomerProfile, IdentityChallenge, LoyaltyEvent,
     PlatformBusinessApprover, StampCard, StampCompletion, BusinessAwardRule)
 
@@ -67,23 +67,39 @@ class MyProfileView(DomainView):
 
 class BusinessCatalogView(DomainView):
     def get(self, request, business_id=None):
-        fields = ('id','slug','name','category','description','address','city','logo_url')
+        fields = ('id', 'slug', 'name', 'category', 'description', 'address', 'city', 'logo_url',
+                  'vip_purchase_threshold', 'at_risk_days', 'inactive_days')
         if business_id:
             business = get_object_or_404(Business, pk=business_id)
             plan = BusinessPlanAssignment.objects.filter(business_id=business.id).first()
             data = {field: str(getattr(business,field)) if field=='id'
                     else getattr(business,field) for field in fields}
             data['status'] = plan.status if plan else ('active' if business.owner_user_id else 'trial')
+            data['locations'] = list(business.locations.values('id', 'name', 'address', 'city', 'active'))
             return Response(data)
         return Response([{'id':str(item['id']),**{k:v for k,v in item.items() if k!='id'}}
                          for item in Business.objects.order_by('name','id').values(*fields)[:100]])
 
     def patch(self, request, business_id):
         business = business_for(request.user, business_id, {'owner'})
-        allowed = {'name', 'category', 'description', 'address', 'city', 'logo_url'}
+        allowed = {'name', 'category', 'description', 'address', 'city', 'logo_url', 'locations'}
         strict(request.data, allowed)
 
+        class LocationSerializer(serializers.Serializer):
+            name = serializers.CharField(max_length=160)
+            address = serializers.CharField(max_length=300)
+            city = serializers.CharField(max_length=120, allow_blank=True, default='')
+            active = serializers.BooleanField(default=True)
+
         class BusinessUpdateSerializer(serializers.Serializer):
+            locations = LocationSerializer(many=True, required=False, max_length=30)
+
+            def validate_locations(self, value):
+                if len({(row['name'], row['address'], row['city']) for row in value}) != len(value):
+                    invalid('Las sedes no pueden estar duplicadas.')
+                return value
+
+
             name = serializers.CharField(max_length=160, required=False)
             category = serializers.CharField(max_length=120, required=False)
             description = serializers.CharField(max_length=3000, required=False, allow_blank=True, allow_null=True)
@@ -108,16 +124,22 @@ class BusinessCatalogView(DomainView):
 
         with transaction.atomic():
             b = Business.objects.select_for_update().get(pk=business.pk)
-            for k, v in serializer.validated_data.items():
-                setattr(b, k, v)
-            b.save(update_fields=list(serializer.validated_data.keys()))
-            audited(request.user, b)
-
-        fields = ('id','slug','name','category','description','address','city','logo_url')
-        plan = BusinessPlanAssignment.objects.filter(business_id=business.id).first()
-        data = {field: str(getattr(b, field)) if field == 'id' else getattr(b, field) for field in fields}
-        data['status'] = plan.status if plan else ('active' if b.owner_user_id else 'trial')
-        return Response(data)
+            fields = dict(serializer.validated_data)
+            locations = fields.pop('locations', None)
+            for field, value in fields.items():
+                setattr(b, field, value)
+            if fields:
+                b.save(update_fields=list(fields))
+            if locations is not None:
+                keep = []
+                for location in locations:
+                    details = dict(location)
+                    active = details.pop('active')
+                    row, _ = BusinessLocation.objects.update_or_create(business=b, **details, defaults={'active': active})
+                    keep.append(row.pk)
+                b.locations.exclude(pk__in=keep).delete()
+            audit_success(request.user.id, b.id)
+            return self.get(request, business_id=b.id)
 
 
 class MyMembershipsView(DomainView):
@@ -156,11 +178,12 @@ class MerchantPointsView(DomainView):
         # Tenant/role authorization must precede payload parsing and validation.
         # Unauthorized customers receive 403 even if the body is incomplete.
         business = business_for(request.user, business_id, {'owner','manager','cashier'})
-        strict(request.data, ['membershipId','pointsAwarded','stampsAdded','stampCardId','reason'])
+        strict(request.data, ['membershipId','pointsAwarded','stampsAdded','stampCardId','reason','purchaseCents'])
         class Activity(serializers.Serializer):
             membershipId = serializers.UUIDField()
             pointsAwarded = serializers.IntegerField(min_value=0, max_value=100000, required=False, allow_null=True)
-            stampsAdded = serializers.IntegerField(min_value=0, max_value=20, default=0, required=False, allow_null=True)
+            stampsAdded = serializers.IntegerField(min_value=0, max_value=20, required=False, allow_null=True)
+            purchaseCents = serializers.IntegerField(min_value=0, max_value=2147483647, required=False)
             stampCardId = serializers.UUIDField(required=False, allow_null=True)
             reason = serializers.CharField(min_length=5, max_length=200, trim_whitespace=True)
         serializer = Activity(data=request.data)
@@ -172,7 +195,8 @@ class MerchantPointsView(DomainView):
         receipt, created = record_confirmed_activity(business=business,
             membership_id=value['membershipId'], actor_id=request.user.id, reference=key,
             points=value.get('pointsAwarded'), stamps=value.get('stampsAdded'),
-            card_id=value.get('stampCardId'), reason=value['reason'])
+            card_id=value.get('stampCardId'), reason=value['reason'],
+            purchase_cents=value.get('purchaseCents'))
         return Response(activity_result(receipt), status=201 if created else 200)
 
     def get(self, request, business_id):
@@ -207,7 +231,7 @@ class BusinessAwardRulesView(DomainView):
             pointsPerPurchase = serializers.IntegerField(min_value=0, max_value=100000)
             stampsPerPurchase = serializers.IntegerField(min_value=0, max_value=20)
             stampsEnabled = serializers.BooleanField(default=True)
-            minPurchaseCents = serializers.IntegerField(min_value=0, default=0, required=False)
+            minPurchaseCents = serializers.IntegerField(min_value=0, max_value=2147483647, default=0, required=False)
         s = AwardRuleInput(data=request.data)
         s.is_valid(raise_exception=True)
         val = s.validated_data

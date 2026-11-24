@@ -118,3 +118,27 @@ En CI el workflow `.github/workflows/django-backend.yml` ya ejecuta el test desp
 ## Integración frontend
 
 Esta entrega **no edita `mobile/` ni Next.js**. Los endpoints antiguos se conservan; la nueva API está lista para ser consumida gradualmente por las HUs de integración del panel y la app. En las llamadas desde el cliente enviar el `Authorization: Bearer ...` de Supabase Auth, nunca una clave de base de datos. La información de cada negocio solo se obtiene de la identidad autenticada y su autorización en servidor.
+
+## Verificación para integrar las siete HU en develop
+
+Verificación local del 24 de noviembre de 2026 en el monorepo.
+
+| HU | Evidencia automatizada |
+| --- | --- |
+| LL-14 | Actualización por dueño, rechazo de rol/tenant y campos inválidos. Las sedes se guardan en Django y las inactivas se ocultan en descubrimiento. |
+| LL-18 | Regla efectiva por comercio, reintento después de cambiar de versión, compra mínima, puntos permanentes, sellos separados y reverso auditado. |
+| LL-22 | Vista previa de solo lectura incluso sin tarjeta inicial, código agrupado, rechazo por rol, confirmación única bajo concurrencia y consulta de estado. |
+| LL-25 | Condición por puntos, sellos separados, cupo, compra validada y conservación del saldo al canjear. |
+| LL-117 | Búsqueda, filtro de categoría/membresía, paginación estable y exclusión de suspendidos. La app consume todas las páginas antes de ordenar y paginar en pantalla. |
+| LL-120 | Datos públicos para visitantes, progreso propio para miembros, sedes activas, 404 para suspensión y misiones habilitadas en V1. |
+| LL-123 | Filtros en MVP y V1, disponibilidad del servidor y tipo de canje asociado al comercio seleccionado. |
+
+Comandos reproducibles:
+
+- En backend con PostgreSQL aislado y las variables de [CI](../.github/workflows/django-backend.yml), ejecutar `python scripts/test_postgres.py`, `python scripts/test_api.py` y `python scripts/test_domain_api.py`, en ese orden.
+- En la raíz ejecutar `npm exec tsc -- --noEmit` y `npm run test:backend-boundary`.
+- En mobile ejecutar `npm run typecheck` y `npm test`.
+
+La migración `0012_business_locations_and_boundary` agrega sedes y restringe el acceso directo a las tablas nuevas. En staging debe aplicarse con el procedimiento de LL-235 antes de habilitar estas versiones. Los reintentos de canjes nuevos devuelven el mismo código numérico durante la vigencia del reclamo. La derivación depende de la clave de Django. Si se rota la clave o el código fue emitido antes del cambio, se conserva el QR como alternativa.
+
+Para cerrar Jira queda pendiente recorrer en staging el alta/configuración del comercio, explorar y abrir su ficha desde el teléfono, emitir un QR y confirmarlo desde el panel, repetir con el código manual y comprobar historial y saldos. Registrar capturas sin datos personales y verificar que un segundo comercio no pueda confirmar el código.
