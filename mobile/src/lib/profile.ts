@@ -50,20 +50,7 @@ export async function verifyEmailChange(email: string, token: string) {
       "Confirma también el cambio desde tu correo anterior y vuelve a intentarlo.",
     );
 }
-export async function updatePassword(current: string, next: string) {
-  const {
-    data: { session },
-  } = await supabase.auth.getSession();
-  if (!session?.user.email)
-    throw new Error("Inicia sesión para cambiar tu contraseña.");
-  const result = await supabase.auth.signInWithPassword({
-    email: session.user.email,
-    password: current,
-  });
-  if (result.error) throw new Error("La contraseña actual no es correcta.");
-  const { error } = await supabase.auth.updateUser({ password: next });
-  if (error) throw error;
-}
+export { changePassword as updatePassword } from "./auth";
 export async function uploadAvatar(base64: string) {
   if (isDemo) {
     await updateProfile("avatar", `data:image/jpeg;base64,${base64}`);

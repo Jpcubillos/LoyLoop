@@ -55,6 +55,18 @@ export function CommercialOfferManager(props: Props) {
 
   // Preview + feedback
   const [simPoints, setSimPoints] = useState("200");
+  const [memberships, setMemberships] = useState<{ id: string; customerName: string }[] | null>(null);
+  const [membershipId, setMembershipId] = useState("");
+
+  async function loadMemberships() {
+    try {
+      setMemberships(await backendClient<{ id: string; customerName: string }[]>(
+        `/v1/businesses/${props.businessId}/memberships/`,
+      ));
+    } catch (error) {
+      setFeedback({ tone: "err", text: error instanceof Error ? error.message : "No pudimos cargar las membresías." });
+    }
+  }
   const [preview, setPreview] = useState<OfferPreviewResult | null>(null);
   const [saving, setSaving] = useState(false);
   const [feedback, setFeedback] = useState<{ tone: "ok" | "err"; text: string } | null>(null);
@@ -246,7 +258,9 @@ export function CommercialOfferManager(props: Props) {
         kind: isReward ? "reward" : "campaign",
         ...(editingId ? { offerId: editingId } : {}),
         draft,
-        simulatedPoints: Number.isInteger(pts) && pts >= 0 ? pts : 0,
+        ...(membershipId
+          ? { membershipId }
+          : { simulatedPoints: Number.isInteger(pts) && pts >= 0 ? pts : 0 }),
       });
       setPreview(res);
     } catch (err) {
@@ -435,8 +449,23 @@ export function CommercialOfferManager(props: Props) {
 
             <div className="rounded-lg border border-line bg-slate-50 p-3">
               <p className="text-xs font-bold text-slate-700">Simulador de elegibilidad en servidor (solo lectura)</p>
+              {memberships === null ? (
+                <button type="button" onClick={loadMemberships} className="mt-2 text-xs font-bold text-brand-600">
+                  Cargar miembros del comercio
+                </button>
+              ) : (
+                <label className="mt-2 grid gap-1 text-xs">
+                  Cuenta de prueba para la vista previa
+                  <select className="rounded-lg border border-line bg-white p-2" value={membershipId}
+                    onChange={(event) => { setMembershipId(event.target.value); setPreview(null); }}>
+                    <option value="">Simular puntos sin una cuenta</option>
+                    {memberships.map((member) => <option key={member.id} value={member.id}>{member.customerName}</option>)}
+                  </select>
+                </label>
+              )}
               <div className="mt-2 flex items-center gap-2">
                 <input
+                  disabled={Boolean(membershipId)}
                   value={simPoints}
                   onChange={(e) => setSimPoints(e.target.value)}
                   type="number"

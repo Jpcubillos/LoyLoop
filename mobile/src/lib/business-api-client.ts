@@ -13,8 +13,9 @@ export function createBusinessApi(
       !/^\/[a-zA-Z0-9_/-]+\/(?:\?[a-zA-Z0-9_.+~*=&%-]*)?$/.test(path)) {
       throw new Error("La direccion del servicio de LoyLoop no es valida.");
     }
-    const accessToken = await token();
-    if (!accessToken && !(publicDiscovery && method === "GET" && /^\/discovery\/(?:[a-zA-Z0-9_-]+\/)?(?:\?[a-zA-Z0-9_.+~*=&%-]*)?$/.test(path))) throw new Error("Inicia sesion para continuar.");
+    const isAuthGuard = method === "POST" && path === "/v1/auth/guard/";
+    const accessToken = isAuthGuard ? null : await token();
+    if (!isAuthGuard && !accessToken && !(publicDiscovery && method === "GET" && /^\/discovery\/(?:[a-zA-Z0-9_-]+\/)?(?:\?[a-zA-Z0-9_.+~*=&%-]*)?$/.test(path))) throw new Error("Inicia sesion para continuar.");
     const controller = new AbortController();
     const timeout = setTimeout(() => controller.abort(), 15000);
     try {
@@ -25,6 +26,7 @@ export function createBusinessApi(
       });
       if (!response.ok) {
         // Never surface a proxy page, raw database diagnostic or token to UI.
+        if (response.status === 429) throw new Error("Demasiados intentos. Espera unos minutos antes de volver a intentar.");
         if (response.status === 401) throw new Error("Tu sesion ha vencido. Inicia sesion nuevamente.");
         if (response.status === 403) throw new Error("Tu cuenta no tiene permiso para esta accion.");
         if (response.status === 409) throw new Error("Este QR ya fue procesado o ha expirado.");

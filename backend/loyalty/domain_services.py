@@ -172,7 +172,8 @@ def evaluate_offer_preview(*, business, kind, offer_id=None, draft=None, members
             reasons.append(f'Requiere {points_required} puntos acumulados (actual: {points}).')
         if redemption_limit is not None and redemptions_count >= int(redemption_limit):
             reasons.append('El cupo maximo de redenciones esta agotado.')
-        if persisted and persisted.audience_segment and member and persisted.audience_segment != user_segment:
+        audience = draft.get('audience_segment', persisted.audience_segment if persisted else 'active')
+        if member and audience and audience != user_segment:
             reasons.append('Segmento de cliente no elegible.')
 
         return {
@@ -220,7 +221,8 @@ def evaluate_offer_preview(*, business, kind, offer_id=None, draft=None, members
             reasons.append('Cupo maximo de redenciones agotado.')
         if already_redeemed:
             reasons.append('El cliente ya redimio esta promocion.')
-        if persisted and member and persisted.audience_segment != user_segment:
+        audience = draft.get('audience_segment', persisted.audience_segment if persisted else 'active')
+        if member and audience != user_segment:
             reasons.append('Segmento de cliente no elegible.')
 
         return {

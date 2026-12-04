@@ -419,6 +419,21 @@ export function CommerceProfileView({
           )}
 
           {/* Misiones (solo si están habilitadas en V1) */}
+          {Boolean(profile.missionHistory?.length) && (
+            <div className="space-y-2">
+              <h3 className="text-sm font-black text-slate-900">Tu progreso en misiones</h3>
+              {profile.missionHistory?.map((mission) => (
+                <div key={mission.mission_id} className="rounded-xl border border-line bg-white p-4">
+                  <p className="text-sm font-bold">{mission.name}</p>
+                  <p className="text-xs text-muted">
+                    {mission.progress} / {mission.goal}{' · '}
+                    {mission.status === "completed" ? "Completada" : mission.status === "expired" ? "Vencida" : "En curso"}
+                    {mission.reward_awarded ? " · Premio registrado" : ""}
+                  </p>
+                </div>
+              ))}
+            </div>
+          )}
           {profile.missions.length > 0 && (
             <div className="space-y-3">
               <h3 className="text-sm font-black text-slate-900">Misiones del club</h3>

@@ -326,6 +326,22 @@ export default function ComercioDetalleScreen() {
                 ))}
               </View>
             )}
+            {Boolean(detail.missionHistory?.length) && (
+              <View style={{ gap: 10 }}>
+                <SectionHeader title="Tu progreso en misiones" />
+                {detail.missionHistory?.map((mission) => (
+                  <View key={mission.id} style={[ui.card, { gap: 8 }]}>
+                    <Txt weight="bold">{mission.name}</Txt>
+                    <Progress value={Math.min(1, mission.progress / Math.max(1, mission.goal))} />
+                    <Txt size={12} color={c.muted}>
+                      {mission.progress} / {mission.goal}{' · '}
+                      {mission.status === "completed" ? "Completada" : mission.status === "expired" ? "Vencida" : "En curso"}
+                      {mission.rewardAwarded ? " · Premio registrado" : ""}
+                    </Txt>
+                  </View>
+                ))}
+              </View>
+            )}
             {detail.missions.length > 0 && (
               <View style={{ gap: 10 }}>
                 <SectionHeader title="Misiones activas" />

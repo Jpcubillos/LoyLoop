@@ -383,3 +383,41 @@ test("LL-96: signOut and recovery invoke backend session revocation and MFA veri
     ["mfa.verify", "fac-1", "ch-1", "123456"],
   ]);
 });
+test("recovery sends its own verified session to Django even while primary is signed out", async () => {
+  const primary = fixture();
+  const ephemeral = fixture();
+  primary.client.auth.getSession = async () => ({ data: { session: null }, error: null });
+  ephemeral.client.auth.verifyOtp = async () => ({
+    data: { session: { user: { id: "user-one" }, access_token: "recovery-token" } },
+    error: null,
+  });
+  const revocations = [];
+  const service = createCustomerAuth(primary.client, true, ephemeral.client.auth, undefined, async (...args) => {
+    revocations.push(args);
+  });
+  await service.recoverPassword("a@example.com", "123456", "password123", "password123");
+  assert.deepEqual(revocations, [["global", "recovery", "recovery-token"]]);
+});
+
+test("changing password verifies the old password and invalidates Django and Supabase sessions", async () => {
+  const { client, calls } = fixture();
+  client.auth.getSession = async () => ({ data: { session: { user: { email: "a@example.com" } } }, error: null });
+  const service = createCustomerAuth(client, true, client.auth, undefined, async (...args) => {
+    calls.push(["revoke", ...args]);
+  });
+  await service.changePassword("oldpassword123", "newpassword123");
+  assert.deepEqual(calls.map(([name]) => name), ["signInWithPassword", "updateUser", "revoke", "signOut"]);
+  assert.deepEqual(calls[2], ["revoke", "global", "password_change"]);
+  assert.equal(calls[3][1].scope, "global");
+});
+test("the mobile login guard can deny the attempt before Supabase receives credentials", async () => {
+  const { client, calls } = fixture();
+  const attempts = [];
+  const service = createCustomerAuth(client, true, client.auth, undefined, undefined, async (...args) => {
+    attempts.push(args);
+    throw new Error("Demasiados intentos");
+  });
+  await assert.rejects(service.signIn("a@example.com", "password123"), /Demasiados intentos/);
+  assert.deepEqual(attempts, [["login", "a@example.com"]]);
+  assert.deepEqual(calls, []);
+});

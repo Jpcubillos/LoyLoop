@@ -334,48 +334,82 @@ function OperatorActivityQuickPanel({
   const [statusMsg, setStatusMsg] = useState<string | null>(null);
   const [lastReceiptId, setLastReceiptId] = useState<string | null>(null);
 
+  const [locations, setLocations] = useState<{ id: string; name: string; active: boolean }[] | null>(null);
+  const [locationsFailed, setLocationsFailed] = useState(false);
+  const [locationId, setLocationId] = useState("");
+  const [purchasePesos, setPurchasePesos] = useState("");
+  const pendingActivity = useRef<{ fingerprint: string; key: string; membershipId: string } | null>(null);
+
+  useEffect(() => {
+    if (!open) return;
+    const request = new AbortController();
+    setLocations(null);
+    setLocationsFailed(false);
+    fetch(`/api/backend/v1/businesses/${businessId}/locations/`, { signal: request.signal, cache: "no-store" })
+      .then(async (response) => {
+        if (!response.ok) throw new Error("No pudimos cargar las sedes.");
+        const rows = (await response.json() as { id: string; name: string; active: boolean }[]).filter((row) => row.active);
+        if (request.signal.aborted) return;
+        setLocations(rows);
+        setLocationId((selected) => rows.some((row) => row.id === selected) ? selected : rows.length === 1 ? rows[0].id : "");
+      })
+      .catch(() => {
+        if (!request.signal.aborted) setLocationsFailed(true);
+      });
+    return () => request.abort();
+  }, [businessId, open]);
+
   async function recordActivity(e: React.FormEvent) {
     e.preventDefault();
-    if (!identityCode.trim()) return;
+    const code = identityCode.trim();
+    const purchaseCents = Number(purchasePesos) * 100;
+    if (!code || !locationId || !locations?.some((row) => row.id === locationId)) return;
+    if (activityType === "purchase" && (!purchasePesos || !Number.isSafeInteger(purchaseCents) || purchaseCents < 1 || purchaseCents > 2147483647)) {
+      setStatusMsg("Ingresa el valor de la compra en pesos.");
+      return;
+    }
+    const details = {
+      locationId,
+      activityType,
+      reason: reason.trim() || (activityType === "visit" ? "Visita confirmada" : "Compra confirmada"),
+      ...(activityType === "visit" ? { pointsAwarded: 0, stampsAdded: 0 } : { purchaseCents }),
+    };
+    const fingerprint = JSON.stringify([businessId, code, details]);
     setBusy(true);
     setStatusMsg(null);
     try {
-      const idRes = await fetch(`/api/backend/v1/businesses/${businessId}/identify/`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ token: identityCode.trim() }),
-      });
-      const idData = await idRes.json().catch(() => null);
-      if (!idRes.ok || !idData?.membershipId) {
-        throw new Error("No pudimos verificar el código de identificación del cliente.");
+      let pending = pendingActivity.current;
+      if (!pending || pending.fingerprint !== fingerprint) {
+        const idRes = await fetch(`/api/backend/v1/businesses/${businessId}/identify/`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ token: code }),
+        });
+        const idData = await idRes.json().catch(() => null);
+        if (!idRes.ok || !idData?.membershipId) {
+          throw new Error("No pudimos verificar el código de identificación del cliente.");
+        }
+        pending = { fingerprint, membershipId: idData.membershipId, key: `act-${crypto.randomUUID()}` };
+        pendingActivity.current = pending;
       }
-      const key = typeof crypto !== "undefined" && crypto.randomUUID
-        ? `act-${crypto.randomUUID()}`
-        : `act-${Date.now()}`;
       const actRes = await fetch(`/api/backend/v1/businesses/${businessId}/activities/`, {
         method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          "Idempotency-Key": key,
-        },
-        body: JSON.stringify({
-          membershipId: idData.membershipId,
-          activityType,
-          reason: reason.trim() || (activityType === "visit" ? "Visita confirmada" : "Compra confirmada"),
-          ...(activityType === "visit" ? { pointsAwarded: 0, stampsAdded: 0 } : {}),
-        }),
+        headers: { "Content-Type": "application/json", "Idempotency-Key": pending.key },
+        body: JSON.stringify({ ...details, membershipId: pending.membershipId }),
       });
       const actData = await actRes.json().catch(() => null);
       if (!actRes.ok || !actData?.id) {
-        throw new Error("No se pudo registrar la actividad confirmada.");
+        if (actRes.status === 400 || actRes.status === 404) {
+          pendingActivity.current = null;
+          throw new Error("Revisa el valor de la compra y la sede. Genera un nuevo código después de corregirlos.");
+        }
+        throw new Error("No pudimos confirmar el registro. Reintenta con los mismos datos.");
       }
+      pendingActivity.current = null;
       setLastReceiptId(actData.id);
       setIdentityCode("");
-      setStatusMsg(
-        activityType === "visit"
-          ? "Visita confirmada y contabilizada."
-          : "Compra confirmada y acreditada.",
-      );
+      setPurchasePesos("");
+      setStatusMsg(activityType === "visit" ? "Visita confirmada y contabilizada." : "Compra confirmada y acreditada.");
     } catch (err) {
       setStatusMsg(err instanceof Error ? err.message : "Error al registrar actividad.");
     } finally {
@@ -441,6 +475,24 @@ function OperatorActivityQuickPanel({
               Visita confirmada
             </button>
           </div>
+          <label className="grid gap-1 text-xs font-bold">
+            Sede
+            <select required value={locationId} onChange={(event) => setLocationId(event.target.value)}
+              disabled={busy || !locations?.length} className="rounded-lg border border-line p-2 font-normal">
+              <option value="">Selecciona una sede</option>
+              {locations?.map((location) => <option key={location.id} value={location.id}>{location.name}</option>)}
+            </select>
+          </label>
+          {locationsFailed && <p role="alert" className="text-xs text-rose-700">No pudimos cargar las sedes. Cierra y vuelve a abrir el formulario.</p>}
+          {locations?.length === 0 && <p className="text-xs text-muted">Configura una sede activa para registrar la actividad.</p>}
+          {activityType === "purchase" && (
+            <label className="grid gap-1 text-xs font-bold">
+              Valor de la compra (COP)
+              <input required type="number" min="1" step="1" inputMode="numeric" value={purchasePesos}
+                disabled={busy} onChange={(event) => setPurchasePesos(event.target.value)}
+                className="rounded-lg border border-line p-2 font-normal" />
+            </label>
+          )}
           <input
             value={identityCode}
             onChange={(e) => setIdentityCode(e.target.value)}
@@ -455,7 +507,7 @@ function OperatorActivityQuickPanel({
             className="rounded-lg border border-line bg-white px-3 py-1.5 text-xs"
             required
           />
-          <button type="submit" disabled={busy} className="btn-primary text-xs">
+          <button type="submit" disabled={busy || !locationId || !locations?.length} className="btn-primary text-xs">
             {busy ? "Procesando..." : "Confirmar actividad"}
           </button>
           {canReverse && lastReceiptId && (

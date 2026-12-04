@@ -718,6 +718,15 @@ def main():
     follower_mem = BusinessMembership.objects.get(business=business, customer=follower_profile)
     prev_low = client.post(offer_prev_ep, {'kind': 'reward', 'offerId': r_create.data['id'], 'membershipId': str(follower_mem.id)}, format='json')
     assert prev_low.status_code == 200 and prev_low.data['eligible'] is False and len(prev_low.data['reasons']) >= 1
+    preview_member = BusinessMembership.objects.create(
+        business=business, customer=CustomerProfile.objects.create(full_name='Preview fixture'),
+    )
+    draft_preview = client.post(offer_prev_ep, {
+        'kind': 'reward', 'membershipId': str(preview_member.id),
+        'draft': {'name': 'Visita previa', 'type': 'product', 'points_required': 0},
+    }, format='json')
+    assert draft_preview.status_code == 200 and draft_preview.data['eligible'] is False, draft_preview.data
+    assert any('Segmento' in reason for reason in draft_preview.data['reasons']), draft_preview.data
     assert RewardRedemption.objects.filter(reward_id=r_create.data['id']).count() == 0
 
     # Expired reward hidden from discovery and rejected at claim
@@ -929,6 +938,10 @@ def main():
         cm_c1.refresh_from_db()
         assert cm_c1.frozen_goal == 2 and cm_c1.frozen_rule_version == 1
 
+        # Changing the start to the future only affects new participants.
+        future = (dj_tz.now() + timedelta(hours=1)).isoformat()
+        rescheduled = client.patch(f'{missions_ep}{m_v1_id}/', {'starts_at': future}, format='json')
+        assert rescheduled.status_code == 200
         # Customer 1 finishes under frozen v1 (goal=2, reward=+50, NOT +120)
         pts_pre_v1 = BusinessMembership.objects.get(pk=membership.id).points_balance
         client.force_authenticate(actors['cashier'])
@@ -941,14 +954,19 @@ def main():
         assert cm_c1.status == 'completed' and cm_c1.progress == 2
         assert BusinessMembership.objects.get(pk=membership.id).points_balance == pts_pre_v1 + 5 + 50
 
-        # New participant (follower) enrolls on v2 rules (frozen_goal=5, frozen_rule_version=2)
+        client.force_authenticate(actors['owner'])
+        rescheduled = client.patch(f'{missions_ep}{m_v1_id}/', {'starts_at': None}, format='json')
+        assert rescheduled.status_code == 200
+        client.force_authenticate(actors['cashier'])
+
+        # New participant enrolls under the latest open version
         b1 = client.post(activity_url, {
             'membershipId': str(follower_mem.id), 'activityType': 'purchase',
             'purchaseCents': 5000, 'pointsAwarded': 5, 'stampsAdded': 0, 'reason': 'V1 follower paso 1',
         }, format='json', HTTP_IDEMPOTENCY_KEY='ll30-step1-f')
         assert b1.status_code == 201
         cm_f = CustomerMission.objects.get(mission_id=m_v1_id, customer=follower_profile)
-        assert cm_f.frozen_goal == 5 and cm_f.frozen_rule_version == 2 and cm_f.status == 'pending'
+        assert cm_f.frozen_goal == 5 and cm_f.frozen_rule_version == rescheduled.data['rule_version'] and cm_f.status == 'pending'
 
         # Cannot delete mission with participants (409); expired mission leaves active discovery while remaining in history
         client.force_authenticate(actors['owner'])

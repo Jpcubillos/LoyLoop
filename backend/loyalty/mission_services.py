@@ -2,6 +2,7 @@
 from django.conf import settings
 from django.db.models import F, Q
 from django.utils import timezone
+from django.utils.dateparse import parse_datetime
 from .models import (BusinessMembership, CustomerMission, LoyaltyEvent,
                      Mission, MissionCompletion, MissionContribution)
 
@@ -30,7 +31,18 @@ def _frozen_snapshot(mission):
         'reward_points': mission.reward_points,
         'rule_version': mission.rule_version,
         'redemption_limit': mission.redemption_limit,
+        'starts_at': mission.starts_at.isoformat() if mission.starts_at else None,
+        'ends_at': mission.ends_at.isoformat() if mission.ends_at else None,
     }
+
+
+def mission_window(mission, snapshot):
+    starts_at = parse_datetime(snapshot['starts_at']) if snapshot.get('starts_at') else None
+    ends_at = parse_datetime(snapshot['ends_at']) if snapshot.get('ends_at') else None
+    return (
+        starts_at if 'starts_at' in snapshot else mission.starts_at,
+        ends_at if 'ends_at' in snapshot else mission.ends_at,
+    )
 
 
 def apply_activity_to_basic_missions(receipt):
@@ -57,16 +69,26 @@ def apply_activity_to_basic_missions(receipt):
             business_id=receipt.business_id,
             active=True,
         )
-        .filter(Q(starts_at__isnull=True) | Q(starts_at__lte=now))
-        .filter(Q(ends_at__isnull=True) | Q(ends_at__gt=now))
         .order_by('id')
     )
     if not missions:
         return []
 
+    started = {
+        row.mission_id: row for row in CustomerMission.objects.select_for_update()
+        .filter(customer_id=receipt.customer_id, mission__in=missions).order_by('pk')
+    }
     updates = []
     for mission in missions:
-        cm, created = CustomerMission.objects.get_or_create(
+        previous = started.get(mission.id)
+        starts_at, ends_at = mission_window(mission, (previous.frozen_rule_snapshot or {}) if previous else {})
+        if (starts_at and now < starts_at) or (ends_at and now >= ends_at):
+            continue
+        if not previous and mission.mission_scope == 'v1_custom':
+            from .domain_services import segment
+            if segment(mission.business, receipt.customer) != mission.audience_segment:
+                continue
+        cm, _ = CustomerMission.objects.get_or_create(
             mission=mission,
             customer_id=receipt.customer_id,
             defaults={
@@ -78,7 +100,6 @@ def apply_activity_to_basic_missions(receipt):
                 'updated_at': now,
             },
         )
-        cm = CustomerMission.objects.select_for_update().get(pk=cm.pk)
         if cm.frozen_goal is None:
             cm.frozen_goal = mission.goal
             cm.frozen_rule_version = mission.rule_version

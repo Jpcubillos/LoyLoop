@@ -573,6 +573,8 @@ export type CommerceProfile = {
     eligible: boolean;
     condition: string;
   }>;
+  missionHistory?: Array<{ mission_id: string; name: string; goal: number; progress: number;
+    status: "pending" | "completed" | "expired"; reward_awarded: boolean }>;
   basicMissions?: Array<{
     id: string;
     name: string;
@@ -674,6 +676,7 @@ export async function getCommerceProfile(slug: string, phase?: string): Promise<
           eligible: Boolean(ms.eligible),
           condition: ms.condition || `Meta: ${ms.goal}`,
         })),
+        missionHistory: data.mission_history ?? [],
         basicMissions: (data.basic_missions || []).map((bm: any) => ({
           id: bm.id,
           name: bm.name,

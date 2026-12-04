@@ -11,6 +11,7 @@ from .api import ensure_customer
 from .cutover import require_domain
 from .domain_services import segment
 from .location_validators import build_maps_url
+from .mission_services import mission_window
 from .models import (Business, BusinessMembership, LoyaltyEvent, Reward,
                      Campaign, Mission, MissionCompletion, StampCard,
                      CustomerMission, RewardRedemption, CampaignRedemption,
@@ -182,7 +183,7 @@ class DiscoveryView(APIView):
             missions_list = []
             mission_history = []
             if phase_v1:
-                for m in Mission.objects.filter(business=business, mission_scope='v1_custom', active=True).filter(
+                for m in Mission.objects.filter(business=business, mission_scope='v1_custom', category='frequency', active=True).filter(
                         Q(starts_at__isnull=True) | Q(starts_at__lte=now),
                         Q(ends_at__isnull=True) | Q(ends_at__gt=now),
                     ).order_by('-created_at'):
@@ -212,11 +213,12 @@ class DiscoveryView(APIView):
                         'created_at': m.created_at.isoformat() if m.created_at else None,
                     })
                 if customer:
-                    for cm in CustomerMission.objects.select_related('mission').filter(
+                    for cm in CustomerMission.objects.select_related('mission', 'completion').filter(
                             customer=customer, mission__business=business, mission__mission_scope='v1_custom'
                         ).order_by('-updated_at'):
                         ms = cm.mission
-                        is_expired = bool(ms.ends_at and ms.ends_at <= now)
+                        _, ends_at = mission_window(ms, cm.frozen_rule_snapshot or {})
+                        is_expired = bool(ends_at and ends_at <= now)
                         mission_history.append({
                             'mission_id': str(ms.id),
                             'name': ms.name,
@@ -225,6 +227,7 @@ class DiscoveryView(APIView):
                             'status': 'expired' if (is_expired and cm.status != 'completed') else cm.status,
                             'rule_version': cm.frozen_rule_version,
                             'completed_at': cm.completed_at.isoformat() if cm.completed_at else None,
+                            'reward_awarded': hasattr(cm, 'completion'),
                             'expired': is_expired,
                         })
 
@@ -488,7 +491,7 @@ class DiscoveryView(APIView):
 
         missions_list = []
         if phase_v1:
-            for ms in Mission.objects.filter(mission_scope='v1_custom', active=True, business_id__in=list(biz_map.keys())).filter(
+            for ms in Mission.objects.filter(mission_scope='v1_custom', category='frequency', active=True, business_id__in=list(biz_map.keys())).filter(
                     Q(starts_at__isnull=True) | Q(starts_at__lte=now),
                     Q(ends_at__isnull=True) | Q(ends_at__gt=now),
                 ).order_by('-created_at'):

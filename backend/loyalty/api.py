@@ -160,6 +160,11 @@ class MissionSerializer(StrictSerializer):
     reward_points = serializers.IntegerField(min_value=0, required=False)
     redemption_limit = serializers.IntegerField(min_value=1, allow_null=True, required=False)
 
+    def validate_category(self, value):
+        if value != 'frequency' and (not self.instance or self.instance.category != value):
+            raise serializers.ValidationError('Solo las misiones de compras confirmadas se pueden configurar actualmente.')
+        return value
+
     class Meta:
         model = Mission
         fields = ['id', 'name', 'category', 'mission_scope', 'template_code', 'description',
@@ -255,6 +260,8 @@ class OffersView(AuthenticatedView):
     def get(self, request, business_id, collection, item_id=None):
         business, model, serializer = self.context(request, business_id, collection)
         rows = model.objects.filter(business=business).order_by('-created_at', 'id')
+        if collection == 'missions':
+            rows = rows.filter(mission_scope='v1_custom')
         if item_id:
             return Response(serializer(get_object_or_404(rows, pk=item_id)).data)
         return Response(serializer(rows[:100], many=True).data)
@@ -297,7 +304,10 @@ class OffersView(AuthenticatedView):
             raise PermissionDenied('Las misiones configurables solo estan habilitadas en V1.')
         _enforce_mvp_offer_payload(collection, request.data)
         with transaction.atomic():
-            item = get_object_or_404(model.objects.select_for_update(), pk=item_id, business=business)
+            rows = model.objects.select_for_update().filter(business=business)
+            if collection == 'missions':
+                rows = rows.filter(mission_scope='v1_custom')
+            item = get_object_or_404(rows, pk=item_id)
             value = serializer(item, data=request.data, partial=True)
             value.is_valid(raise_exception=True)
             if 'redemption_limit' in value.validated_data and value.validated_data['redemption_limit'] is not None:
@@ -307,7 +317,7 @@ class OffersView(AuthenticatedView):
                 if value.validated_data['redemption_limit'] < used:
                     raise serializers.ValidationError({'redemption_limit': f'El cupo no puede ser menor a las completitudes confirmadas ({used}).'})
             if collection == 'missions':
-                rule_fields = ('goal', 'reward_points', 'starts_at', 'ends_at', 'redemption_limit', 'duration_type')
+                rule_fields = ('category', 'audience_segment', 'goal', 'reward_points', 'starts_at', 'ends_at', 'redemption_limit', 'duration_type')
                 rule_changed = any(f in value.validated_data and value.validated_data[f] != getattr(item, f) for f in rule_fields)
                 item = value.save(rule_version=(item.rule_version + 1) if rule_changed else item.rule_version)
             else:
@@ -322,7 +332,10 @@ class OffersView(AuthenticatedView):
         if collection == 'missions' and not settings.LOYLOOP_V1_MISSIONS_ENABLED:
             raise PermissionDenied('Las misiones configurables solo estan habilitadas en V1.')
         with transaction.atomic():
-            item = get_object_or_404(model.objects.select_for_update(), pk=item_id, business=business)
+            rows = model.objects.select_for_update().filter(business=business)
+            if collection == 'missions':
+                rows = rows.filter(mission_scope='v1_custom')
+            item = get_object_or_404(rows, pk=item_id)
             if _redemptions_count_for(collection, item) > 0:
                 raise Conflict('Este beneficio ya registra redenciones históricas; páusalo en lugar de eliminarlo.')
             if collection == 'missions' and (CustomerMission.objects.filter(mission=item).exists() or MissionCompletion.objects.filter(mission=item).exists()):
@@ -340,13 +353,35 @@ class OfferEligibilityPreviewView(AuthenticatedView):
         allowed = {'kind', 'offerId', 'draft', 'membershipId', 'simulatedPoints', 'simulatedStamps'}
         if set(request.data) - allowed:
             raise serializers.ValidationError({'non_field_errors': ['Campos no admitidos en vista previa.']})
+        class PreviewInput(serializers.Serializer):
+            kind = serializers.ChoiceField(choices=('reward', 'campaign'))
+            offerId = serializers.UUIDField(required=False)
+            membershipId = serializers.UUIDField(required=False)
+            draft = serializers.DictField(required=False)
+            simulatedPoints = serializers.IntegerField(min_value=0, max_value=2147483647, required=False)
+            simulatedStamps = serializers.IntegerField(min_value=0, max_value=2147483647, required=False)
+
+        value = PreviewInput(data=request.data)
+        value.is_valid(raise_exception=True)
+        payload = value.validated_data
+        collection = 'rewards' if payload['kind'] == 'reward' else 'campaigns'
+        model, serializer = OFFERS[collection]
+        draft = payload.get('draft')
+        offer_id = payload.get('offerId')
+        if draft is not None:
+            existing = get_object_or_404(model, business=business, pk=offer_id) if offer_id else None
+            _enforce_mvp_offer_payload(collection, draft)
+            draft_serializer = serializer(existing, data=draft, partial=existing is not None)
+            draft_serializer.is_valid(raise_exception=True)
+            draft = draft_serializer.validated_data
+
         data = evaluate_offer_preview(
             business=business,
-            kind=request.data.get('kind'),
-            offer_id=request.data.get('offerId'),
-            draft=request.data.get('draft'),
-            membership_id=request.data.get('membershipId'),
-            simulated_points=request.data.get('simulatedPoints'),
-            simulated_stamps=request.data.get('simulatedStamps'),
+            kind=payload['kind'],
+            offer_id=offer_id,
+            draft=draft,
+            membership_id=payload.get('membershipId'),
+            simulated_points=payload.get('simulatedPoints'),
+            simulated_stamps=payload.get('simulatedStamps'),
         )
         return Response(data, status=200)

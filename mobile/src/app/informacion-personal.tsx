@@ -88,7 +88,9 @@ export default function PersonalInformationScreen() {
           );
         if (value !== confirm) throw new Error("Las contraseñas no coinciden.");
         await updatePassword(current, value);
-        setSuccess("Contraseña actualizada");
+        setPanel("");
+        router.replace("/login");
+        return;
       } else if (panel === "delete") {
         if (value !== "ELIMINAR")
           throw new Error("Escribe ELIMINAR para confirmar.");

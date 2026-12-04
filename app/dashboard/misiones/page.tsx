@@ -1,13 +1,9 @@
-import { Clock, CreditCard, MessageCircle, Pencil, Plus, Target, Trash2, Users } from "lucide-react";
+import { Pencil, Plus, Target, Trash2 } from "lucide-react";
 import { createMission, deleteMission, updateMission } from "@/lib/actions/loyalty";
 import { getDashboardMissions } from "@/lib/data/dashboard";
 
 const templates = [
-  { title: "Frecuencia de visita", detail: "Compra 2 veces esta semana", icon: Target, category: "frequency" },
-  { title: "Referidos", detail: "Invita a un amigo nuevo", icon: Users, category: "referral" },
-  { title: "Horario valle", detail: "Compra en horas de baja demanda", icon: Clock, category: "offpeak" },
-  { title: "Pago con MiniPay", detail: "Incentiva pagos digitales", icon: CreditCard, category: "minipay" },
-  { title: "Reseña verificada", detail: "Pide opinion despues de comprar", icon: MessageCircle, category: "review" }
+  { title: "Compras confirmadas", detail: "Ejemplo: completa 2 compras esta semana", icon: Target, category: "frequency" },
 ];
 
 const segments = [
@@ -108,6 +104,11 @@ export default async function MisionesPage({ searchParams }: { searchParams: Pro
               <input name="goal" type="number" min="1" defaultValue="1" className="rounded-lg border border-line bg-slate-50 px-3 py-2 font-normal outline-none focus:border-brand-500" />
             </label>
             <label className="grid gap-1 text-sm font-bold">
+              Cupo total
+              <input name="redemption_limit" type="number" min="1" placeholder="Sin límite"
+                className="rounded-lg border border-line bg-slate-50 px-3 py-2 font-normal" />
+            </label>
+            <label className="grid gap-1 text-sm font-bold">
               Tipo de usuario
               <select name="audience_segment" defaultValue="active" className="rounded-lg border border-line bg-slate-50 px-3 py-2 font-normal outline-none focus:border-brand-500">
                 {segments.map((segment) => (
@@ -202,6 +203,9 @@ export default async function MisionesPage({ searchParams }: { searchParams: Pro
                     aria-label="Nombre de mision"
                   />
                   <select name="category" defaultValue={mission.categoryValue} className="rounded-lg border border-line bg-slate-50 px-3 py-2 text-sm">
+                    {mission.categoryValue !== "frequency" && (
+                      <option value={mission.categoryValue}>{mission.category} (anterior)</option>
+                    )}
                     {templates.map((template) => (
                       <option key={template.category} value={template.category}>{template.title}</option>
                     ))}
@@ -223,6 +227,8 @@ export default async function MisionesPage({ searchParams }: { searchParams: Pro
                       className="rounded-lg border border-line bg-slate-50 px-3 py-2 text-sm"
                       aria-label="Puntos"
                     />
+                    <input name="redemption_limit" type="number" min="1" defaultValue={mission.redemptionLimit ?? ""}
+                      aria-label="Cupo total" placeholder="Sin límite" className="rounded-lg border border-line bg-slate-50 px-3 py-2 text-sm" />
                   </div>
                   <select name="audience_segment" defaultValue={mission.audienceSegment} className="rounded-lg border border-line bg-slate-50 px-3 py-2 text-sm">
                     {segments.map((segment) => (

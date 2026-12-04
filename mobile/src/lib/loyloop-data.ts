@@ -70,6 +70,8 @@ export type BusinessDetail = BusinessSummary & {
   rewards: Offer[];
   campaigns: Offer[];
   missions: Offer[];
+  missionHistory?: { id: string; name: string; goal: number; progress: number;
+    status: "pending" | "completed" | "expired"; rewardAwarded: boolean }[];
   basicMissions?: BasicMission[];
   locations: {
     id: string;
@@ -607,6 +609,14 @@ export async function getBusinessDetail(slug: string): Promise<BusinessDetail> {
               : 0,
         };
       }),
+    missionHistory: (result.mission_history ?? []).map((mission) => ({
+      id: mission.mission_id,
+      name: mission.name,
+      goal: mission.goal,
+      progress: mission.progress,
+      status: mission.status,
+      rewardAwarded: mission.reward_awarded,
+    })),
     basicMissions: (result.basic_missions ?? []).map((bm) => ({
       id: bm.id,
       name: bm.name,
