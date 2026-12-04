@@ -158,3 +158,7 @@ Panel comercial unificado para recompensas y campañas (`CommercialOfferManager`
 ## Misiones básicas MVP + LL-22 — 2026-12-03
 
 Plantillas fijas `confirmed_visits` y `confirmed_purchases` acopladas atómicamente a `record_confirmed_activity` y `reverse_confirmed_activity` mediante `mission_services.py`. Tablas `mission_contributions` (`unique(customer_mission, activity_receipt)`) y `mission_completions` (`OneToOne(customer_mission)`) con RLS, rol `loyloop_backend` y `ON DELETE CASCADE` (`0016_basic_missions_mvp`, `0017_mission_foreign_keys`). Discovery expone `basic_missions` y bloquea `?phase=v1` cuando `LOYLOOP_V1_MISSIONS_ENABLED=False`. Ver `docs/hus/MVP-misiones-basicas.md`.
+
+## V1 Misiones configurables (LL-30) y visibles — 2026-12-03
+
+Subtareas V1 implementadas bajo gating estricto en servidor (`LOYLOOP_V1_MISSIONS_ENABLED=False` por defecto) y cliente (`NEXT_PUBLIC_LOYLOOP_V1_MISSIONS_ENABLED` / `EXPO_PUBLIC_LOYLOOP_PHASE`). Al editar reglas V1 se incrementa `Mission.rule_version`, mientras `CustomerMission` conserva `frozen_goal`, `frozen_rule_version` y `frozen_rule_snapshot` (incluyendo puntos congelados). Discovery excluye misiones vencidas de ofertas activas preservando `mission_history`. Ver `docs/hus/LL-30.md` y `docs/hus/V1-misiones-visibles.md`.

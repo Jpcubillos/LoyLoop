@@ -49,7 +49,7 @@ export default async function CustomerHubPage() {
               <Sparkles className="h-5 w-5" />
               <p className="font-black">Escanea un QR para unirte a un nuevo comercio</p>
             </div>
-            <p className="mt-2 text-sm text-blue-100">Cada negocio tiene sus propias recompensas, misiones y creditos.</p>
+            <p className="mt-2 text-sm text-white/90">Cada negocio tiene sus propias recompensas, misiones y creditos.</p>
           </div>
 
           <section>

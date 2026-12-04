@@ -180,11 +180,17 @@ class DiscoveryView(APIView):
                 })
 
             missions_list = []
+            mission_history = []
             if phase_v1:
-                for m in Mission.objects.filter(business=business, mission_scope='v1_custom', active=True).order_by('-created_at'):
-                    time_eligible = (m.starts_at is None or m.starts_at <= now) and (m.ends_at is None or m.ends_at > now)
+                for m in Mission.objects.filter(business=business, mission_scope='v1_custom', active=True).filter(
+                        Q(starts_at__isnull=True) | Q(starts_at__lte=now),
+                        Q(ends_at__isnull=True) | Q(ends_at__gt=now),
+                    ).order_by('-created_at'):
+                    comp_count = MissionCompletion.objects.filter(mission=m).count()
+                    if m.redemption_limit is not None and comp_count >= m.redemption_limit:
+                        continue
                     segment_eligible = (m.audience_segment == user_segment) if (customer and member) else False
-                    eligible = bool(member and segment_eligible and time_eligible)
+                    eligible = bool(member and segment_eligible)
                     condition = f"Meta: {m.goal} {'compras registradas' if m.category=='frequency' else 'acciones'} (+{m.reward_points} pts)"
                     missions_list.append({
                         'id': str(m.id),
@@ -194,6 +200,8 @@ class DiscoveryView(APIView):
                         'description': m.description,
                         'goal': m.goal,
                         'reward_points': m.reward_points,
+                        'rule_version': m.rule_version,
+                        'redemption_limit': m.redemption_limit,
                         'audience_segment': m.audience_segment,
                         'duration_type': m.duration_type,
                         'starts_at': m.starts_at.isoformat() if m.starts_at else None,
@@ -203,6 +211,22 @@ class DiscoveryView(APIView):
                         'condition': condition,
                         'created_at': m.created_at.isoformat() if m.created_at else None,
                     })
+                if customer:
+                    for cm in CustomerMission.objects.select_related('mission').filter(
+                            customer=customer, mission__business=business, mission__mission_scope='v1_custom'
+                        ).order_by('-updated_at'):
+                        ms = cm.mission
+                        is_expired = bool(ms.ends_at and ms.ends_at <= now)
+                        mission_history.append({
+                            'mission_id': str(ms.id),
+                            'name': ms.name,
+                            'goal': cm.frozen_goal or ms.goal,
+                            'progress': cm.progress,
+                            'status': 'expired' if (is_expired and cm.status != 'completed') else cm.status,
+                            'rule_version': cm.frozen_rule_version,
+                            'completed_at': cm.completed_at.isoformat() if cm.completed_at else None,
+                            'expired': is_expired,
+                        })
 
             activity_list = list(LoyaltyEvent.objects.filter(
                 customer=customer, business=business,
@@ -274,6 +298,7 @@ class DiscoveryView(APIView):
                 'campaigns': campaigns_list,
                 'basic_missions': basic_missions_list,
                 'missions': missions_list,
+                'mission_history': mission_history,
                 'progress': list(CustomerMission.objects.filter(customer=customer, mission__business=business).values('mission_id', 'progress', 'status', 'frozen_goal', 'completed_at')) if customer else [],
                 'activity': activity_list,
             })
@@ -463,12 +488,17 @@ class DiscoveryView(APIView):
 
         missions_list = []
         if phase_v1:
-            for ms in Mission.objects.filter(mission_scope='v1_custom', active=True, business_id__in=list(biz_map.keys())).order_by('-created_at'):
+            for ms in Mission.objects.filter(mission_scope='v1_custom', active=True, business_id__in=list(biz_map.keys())).filter(
+                    Q(starts_at__isnull=True) | Q(starts_at__lte=now),
+                    Q(ends_at__isnull=True) | Q(ends_at__gt=now),
+                ).order_by('-created_at'):
                 b = biz_map[ms.business_id]
                 m = member_map.get(ms.business_id)
-                time_eligible = (ms.starts_at is None or ms.starts_at <= now) and (ms.ends_at is None or ms.ends_at > now)
+                comp_count = MissionCompletion.objects.filter(mission=ms).count()
+                if ms.redemption_limit is not None and comp_count >= ms.redemption_limit:
+                    continue
                 segment_eligible = (ms.audience_segment == customer_segment(b)) if (customer and m) else False
-                eligible = bool(m and segment_eligible and time_eligible)
+                eligible = bool(m and segment_eligible)
                 condition = f"Meta: {ms.goal} {'compras registradas' if ms.category=='frequency' else 'acciones'} (+{ms.reward_points} pts)"
                 missions_list.append({
                     'id': str(ms.id),
@@ -480,6 +510,8 @@ class DiscoveryView(APIView):
                     'description': ms.description or '',
                     'goal': ms.goal,
                     'reward_points': ms.reward_points,
+                    'rule_version': ms.rule_version,
+                    'redemption_limit': ms.redemption_limit,
                     'starts_at': ms.starts_at.isoformat() if ms.starts_at else None,
                     'ends_at': ms.ends_at.isoformat() if ms.ends_at else None,
                     'active': ms.active,

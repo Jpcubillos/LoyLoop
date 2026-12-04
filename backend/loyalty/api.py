@@ -15,9 +15,9 @@ from config.audit import record_event
 from .access import account_for, business_for
 from .cutover import require_cutover
 from .domain_services import Conflict, evaluate_offer_preview
-from .models import (AppUser, CustomerIdentity, CustomerProfile, Reward, Mission,
-                     Campaign, Business, PlatformBusinessApprover,
-                     RewardRedemption, CampaignRedemption)
+from .models import (AppUser, CustomerIdentity, CustomerMission, CustomerProfile,
+                     Reward, Mission, MissionCompletion, Campaign, Business,
+                     PlatformBusinessApprover, RewardRedemption, CampaignRedemption)
 
 
 class AuthenticatedView(APIView):
@@ -158,11 +158,21 @@ class MissionSerializer(StrictSerializer):
     duration_type = serializers.ChoiceField(choices=['indefinite', 'one_hour', 'custom'], required=False)
     goal = serializers.IntegerField(min_value=1, required=False)
     reward_points = serializers.IntegerField(min_value=0, required=False)
+    redemption_limit = serializers.IntegerField(min_value=1, allow_null=True, required=False)
 
     class Meta:
         model = Mission
-        fields = ['id', 'name', 'category', 'description', 'goal', 'reward_points', 'audience_segment', 'duration_type', 'starts_at', 'ends_at', 'active']
-        read_only_fields = ['id']
+        fields = ['id', 'name', 'category', 'mission_scope', 'template_code', 'description',
+                  'goal', 'reward_points', 'rule_version', 'redemption_limit',
+                  'audience_segment', 'duration_type', 'starts_at', 'ends_at', 'active']
+        read_only_fields = ['id', 'mission_scope', 'template_code', 'rule_version']
+
+    def validate(self, attrs):
+        starts_at = attrs.get('starts_at', self.instance.starts_at if self.instance else None)
+        ends_at = attrs.get('ends_at', self.instance.ends_at if self.instance else None)
+        if starts_at and ends_at and ends_at <= starts_at:
+            raise serializers.ValidationError({'ends_at': 'La fecha de fin debe ser posterior a la fecha de inicio.'})
+        return attrs
 
 
 class CampaignSerializer(StrictSerializer):
@@ -253,6 +263,8 @@ class OffersView(AuthenticatedView):
         if item_id:
             raise MethodNotAllowed('POST')
         business, model, serializer = self.context(request, business_id, collection)
+        if collection == 'missions' and not settings.LOYLOOP_V1_MISSIONS_ENABLED:
+            raise PermissionDenied('Las misiones configurables solo estan habilitadas en V1.')
         _enforce_mvp_offer_payload(collection, request.data)
         value = serializer(data=request.data)
         value.is_valid(raise_exception=True)
@@ -272,7 +284,8 @@ class OffersView(AuthenticatedView):
                 transaction.on_commit(lambda: record_event(event='business_action', outcome='success', actor_id=request.user.id, tenant_id=business.id))
             return Response(serializer(item).data, status=201)
         with transaction.atomic():
-            item = value.save(business=business)
+            extra = {'mission_scope': 'v1_custom'} if collection == 'missions' else {}
+            item = value.save(business=business, **extra)
             transaction.on_commit(lambda: record_event(event='business_action', outcome='success', actor_id=request.user.id, tenant_id=business.id))
         return Response(serializer(item).data, status=201)
 
@@ -280,6 +293,8 @@ class OffersView(AuthenticatedView):
         if not item_id:
             raise MethodNotAllowed('PATCH')
         business, model, serializer = self.context(request, business_id, collection)
+        if collection == 'missions' and not settings.LOYLOOP_V1_MISSIONS_ENABLED:
+            raise PermissionDenied('Las misiones configurables solo estan habilitadas en V1.')
         _enforce_mvp_offer_payload(collection, request.data)
         with transaction.atomic():
             item = get_object_or_404(model.objects.select_for_update(), pk=item_id, business=business)
@@ -287,9 +302,16 @@ class OffersView(AuthenticatedView):
             value.is_valid(raise_exception=True)
             if 'redemption_limit' in value.validated_data and value.validated_data['redemption_limit'] is not None:
                 used = _redemptions_count_for(collection, item)
+                if collection == 'missions':
+                    used = MissionCompletion.objects.filter(mission=item).count()
                 if value.validated_data['redemption_limit'] < used:
-                    raise serializers.ValidationError({'redemption_limit': f'El cupo no puede ser menor a las redenciones confirmadas ({used}).'})
-            value.save()
+                    raise serializers.ValidationError({'redemption_limit': f'El cupo no puede ser menor a las completitudes confirmadas ({used}).'})
+            if collection == 'missions':
+                rule_fields = ('goal', 'reward_points', 'starts_at', 'ends_at', 'redemption_limit', 'duration_type')
+                rule_changed = any(f in value.validated_data and value.validated_data[f] != getattr(item, f) for f in rule_fields)
+                item = value.save(rule_version=(item.rule_version + 1) if rule_changed else item.rule_version)
+            else:
+                value.save()
             transaction.on_commit(lambda: record_event(event='business_action', outcome='success', actor_id=request.user.id, tenant_id=business.id))
         return Response(serializer(item).data)
 
@@ -297,10 +319,14 @@ class OffersView(AuthenticatedView):
         if not item_id:
             raise MethodNotAllowed('DELETE')
         business, model, serializer = self.context(request, business_id, collection)
+        if collection == 'missions' and not settings.LOYLOOP_V1_MISSIONS_ENABLED:
+            raise PermissionDenied('Las misiones configurables solo estan habilitadas en V1.')
         with transaction.atomic():
             item = get_object_or_404(model.objects.select_for_update(), pk=item_id, business=business)
             if _redemptions_count_for(collection, item) > 0:
                 raise Conflict('Este beneficio ya registra redenciones históricas; páusalo en lugar de eliminarlo.')
+            if collection == 'missions' and (CustomerMission.objects.filter(mission=item).exists() or MissionCompletion.objects.filter(mission=item).exists()):
+                raise Conflict('Esta misión ya tiene participantes o completitudes; páusala en lugar de eliminarla.')
             item.delete()
             transaction.on_commit(lambda: record_event(event='business_action', outcome='success', actor_id=request.user.id, tenant_id=business.id))
         return Response(status=204)

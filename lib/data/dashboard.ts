@@ -44,6 +44,8 @@ export type DashboardMission = {
   endsAtInput: string;
   progress: number;
   goal: number;
+  ruleVersion?: number;
+  redemptionLimit?: number | null;
   reward: string;
   rewardPoints: number;
   active: boolean;
@@ -333,6 +335,31 @@ export async function getDashboardRewards(): Promise<DashboardReward[]> {
 }
 
 export async function getDashboardMissions(): Promise<DashboardMission[]> {
+  if (usesDjango) {
+    const business = await backendBusiness();
+    const data = await backendRequest<any[]>(`/businesses/${business.id}/missions/`, "GET");
+    return (data ?? []).map((mission: any) => ({
+      id: mission.id,
+      name: mission.name,
+      category: mission.category,
+      categoryValue: mission.category,
+      description: mission.description ?? "Sin descripcion",
+      audience: getSegmentLabel(mission.audience_segment),
+      audienceSegment: mission.audience_segment ?? "active",
+      schedule: getScheduleLabel(mission.duration_type, mission.starts_at, mission.ends_at),
+      durationType: mission.duration_type ?? "indefinite",
+      startsAtInput: toDateTimeInput(mission.starts_at),
+      endsAtInput: toDateTimeInput(mission.ends_at),
+      progress: 0,
+      goal: mission.goal ?? 1,
+      ruleVersion: mission.rule_version ?? 1,
+      redemptionLimit: mission.redemption_limit ?? null,
+      reward: `+${mission.reward_points ?? 0} puntos`,
+      rewardPoints: mission.reward_points ?? 0,
+      active: Boolean(mission.active),
+    }));
+  }
+
   const business = await getCafeCentralForOffers();
   if (!business) return [];
 

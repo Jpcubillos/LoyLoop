@@ -18,6 +18,7 @@ const segments = [
 ];
 
 export default async function MisionesPage({ searchParams }: { searchParams: Promise<{ result?: string }> }) {
+  const v1Enabled = process.env.NEXT_PUBLIC_LOYLOOP_V1_MISSIONS_ENABLED === "true";
   const [{ result }, missions] = await Promise.all([searchParams, getDashboardMissions()]);
 
   return (
@@ -30,22 +31,63 @@ export default async function MisionesPage({ searchParams }: { searchParams: Pro
       <div className="mb-6 flex flex-wrap items-start justify-between gap-4">
         <div>
           <h1 className="text-2xl font-black">Misiones</h1>
-          <p className="mt-1 text-muted">Acciones simples que empujan recurrencia, referidos y pagos</p>
+          <p className="mt-1 text-muted">
+            {v1Enabled
+              ? "Configurador V1 (LL-30) con versionado y reglas congeladas por participante"
+              : "En MVP solo operan las plantillas fijas de visitas y compras confirmadas"}
+          </p>
         </div>
-        <a href="#nueva-mision" className="btn-primary"><Plus className="h-4 w-4" /> Crear misión</a>
+        {v1Enabled && (
+          <a href="#nueva-mision" className="btn-primary"><Plus className="h-4 w-4" /> Crear misión V1</a>
+        )}
       </div>
 
-      <div className="grid gap-4 md:grid-cols-2 xl:grid-cols-5">
-        {templates.map((template) => (
-          <div key={template.title} className="rounded-lg border border-line bg-white p-4 text-left">
-            <template.icon className="h-5 w-5 text-brand-500" />
-            <p className="mt-3 font-black">{template.title}</p>
-            <p className="mt-1 text-sm text-muted">{template.detail}</p>
+      {!v1Enabled ? (
+        <div className="rounded-xl border border-brand-100 bg-white p-6">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div>
+              <span className="inline-block rounded-full bg-brand-50 px-2.5 py-1 text-xs font-bold text-brand-700">
+                Alcance MVP activo
+              </span>
+              <h2 className="mt-2 text-lg font-black">Configurador avanzado (LL-30) bloqueado en MVP</h2>
+              <p className="mt-1 max-w-2xl text-sm text-muted">
+                En el lanzamiento MVP únicamente se contabilizan las dos plantillas fijas acopladas a actividades confirmadas
+                (<strong>visitas confirmadas</strong> y <strong>compras confirmadas</strong>) en el validador de caja.
+                La creación y edición de misiones personalizadas está bloqueada tanto en interfaz como en el servidor hasta activar V1.
+              </p>
+            </div>
           </div>
-        ))}
-      </div>
+          <div className="mt-5 grid gap-4 md:grid-cols-2">
+            <div className="rounded-lg border border-line bg-slate-50 p-4">
+              <p className="text-xs font-bold uppercase text-brand-600">Plantilla fija MVP #1</p>
+              <p className="mt-1 font-black">Cantidad de visitas confirmadas</p>
+              <p className="mt-1 text-xs text-muted">Se incrementa únicamente con actividades confirmadas tipo visita.</p>
+            </div>
+            <div className="rounded-lg border border-line bg-slate-50 p-4">
+              <p className="text-xs font-bold uppercase text-brand-600">Plantilla fija MVP #2</p>
+              <p className="mt-1 font-black">Cantidad de compras confirmadas</p>
+              <p className="mt-1 text-xs text-muted">Se incrementa únicamente con compras confirmadas por operador autorizado.</p>
+            </div>
+          </div>
+        </div>
+      ) : (
+        <>
+          <div className="mb-4 rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-xs font-semibold text-amber-900">
+            Política LL-30: al editar objetivo, puntos de recompensa o vigencia, la misión incrementa su versión para nuevos participantes;
+            los clientes con progreso iniciado conservan sus reglas congeladas.
+          </div>
 
-      <div className="mt-6 grid gap-6 xl:grid-cols-[390px_1fr]">
+          <div className="grid gap-4 md:grid-cols-2 xl:grid-cols-5">
+            {templates.map((template) => (
+              <div key={template.title} className="rounded-lg border border-line bg-white p-4 text-left">
+                <template.icon className="h-5 w-5 text-brand-500" />
+                <p className="mt-3 font-black">{template.title}</p>
+                <p className="mt-1 text-sm text-muted">{template.detail}</p>
+              </div>
+            ))}
+          </div>
+
+          <div className="mt-6 grid gap-6 xl:grid-cols-[390px_1fr]">
         <form id="nueva-mision" action={createMission} className="rounded-lg border border-line bg-white p-5">
           <h2 className="font-black">Nueva mision</h2>
           <div className="mt-5 grid gap-4">
@@ -115,6 +157,9 @@ export default async function MisionesPage({ searchParams }: { searchParams: Pro
                   <p className="mt-1 text-sm text-muted">{mission.description}</p>
                 </div>
                 <div className="flex shrink-0 items-center gap-2">
+                  <span className="rounded-full bg-brand-50 px-2 py-0.5 text-[11px] font-bold text-brand-700">
+                    v{mission.ruleVersion ?? 1}
+                  </span>
                   <span className={`rounded-full px-2.5 py-1 text-xs font-bold ${mission.active ? "bg-emerald-50 text-emerald-700" : "bg-slate-100 text-slate-600"}`}>
                     {mission.active ? "Activa" : "Pausada"}
                   </span>
@@ -208,6 +253,8 @@ export default async function MisionesPage({ searchParams }: { searchParams: Pro
           ))}
         </div>
       </div>
+        </>
+      )}
     </>
   );
 }

@@ -4,6 +4,7 @@ import { ScrollView, View } from "react-native";
 import { useState } from "react";
 import { CommerceCard } from "@/components/CommerceCard";
 import { LevelBenefitCard } from "@/components/LevelBenefitCard";
+import { MissionCard } from "@/components/RewardCard";
 import { ScanQrCta } from "@/components/ScanQrCta";
 import {
   BrandCard,
@@ -20,10 +21,12 @@ import {
 } from "@/components/ui/loyloop";
 import { artwork, palette as c } from "@/constants/loyloop";
 import { useResource } from "@/hooks/use-resource";
-import { getBusinesses, getUserProfile } from "@/lib/loyloop-data";
+import { getBusinesses, getRewards, getUserProfile } from "@/lib/loyloop-data";
+const isV1 = process.env.EXPO_PUBLIC_LOYLOOP_PHASE === "v1";
 const load = async () => ({
   businesses: await getBusinesses(),
   profile: await getUserProfile(),
+  missions: isV1 ? (await getRewards()).filter((o) => o.kind === "mission") : [],
 });
 export default function HomeScreen() {
   const { data, loading, error, reload } = useResource(load);
@@ -178,6 +181,19 @@ export default function HomeScreen() {
           />
           {benefitBusinesses.map((b) => (
             <CommerceCard key={b.id} business={b} variant="benefit" />
+          ))}
+        </View>
+      )}
+      {isV1 && !!(data?.missions?.length) && (
+        <View style={{ gap: 12 }}>
+          <SectionHeader
+            title="Misiones V1 activas"
+            compact
+            action="Ver todas →"
+            onPress={() => router.push("/recompensas")}
+          />
+          {data.missions.slice(0, 3).map((m) => (
+            <MissionCard key={m.id} offer={m} />
           ))}
         </View>
       )}

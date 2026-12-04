@@ -894,6 +894,80 @@ def main():
     follower_mis = client.get('/api/v1/me/missions/')
     assert follower_mis.status_code == 200 and len(follower_mis.data) == 0
 
+    # V1 Phase 4B (LL-30 & V1 Discovery): Server-gated configurable & versioned missions
+    missions_ep = f'/api/v1/businesses/{business.id}/missions/'
+    client.force_authenticate(actors['owner'])
+    # Disabled in MVP: POST/PATCH/DELETE blocked 403 regardless of headers
+    assert client.post(missions_ep, {'name': 'VIP Bonus', 'category': 'frequency', 'goal': 2, 'reward_points': 50}, format='json', HTTP_X_LOYLOOP_PHASE='v1').status_code == 403
+
+    with override_settings(LOYLOOP_V1_MISSIONS_ENABLED=True):
+        Mission.objects.filter(business=business, name='Visita dos veces').update(active=False)
+        m_v1 = client.post(missions_ep, {
+            'name': 'Frecuencia V1 Versionada',
+            'category': 'frequency',
+            'goal': 2,
+            'reward_points': 50,
+            'audience_segment': 'active',
+        }, format='json')
+        assert m_v1.status_code == 201 and m_v1.data['rule_version'] == 1, m_v1.data
+        m_v1_id = m_v1.data['id']
+
+        # Participant 1 starts on rule v1 (goal=2, reward=50)
+        client.force_authenticate(actors['cashier'])
+        a1 = client.post(activity_url, {
+            'membershipId': str(membership.id), 'activityType': 'purchase',
+            'purchaseCents': 5000, 'pointsAwarded': 5, 'stampsAdded': 0, 'reason': 'V1 paso 1',
+        }, format='json', HTTP_IDEMPOTENCY_KEY='ll30-step1-c1')
+        assert a1.status_code == 201
+        cm_c1 = CustomerMission.objects.get(mission_id=m_v1_id, customer=customer)
+        assert cm_c1.progress == 1 and cm_c1.frozen_goal == 2 and cm_c1.frozen_rule_version == 1
+
+        # Owner edits rules -> mission bumps to rule_version=2, leaving cm_c1 frozen at goal=2
+        client.force_authenticate(actors['owner'])
+        m_v2 = client.patch(f'{missions_ep}{m_v1_id}/', {'goal': 5, 'reward_points': 120}, format='json')
+        assert m_v2.status_code == 200 and m_v2.data['rule_version'] == 2
+        cm_c1.refresh_from_db()
+        assert cm_c1.frozen_goal == 2 and cm_c1.frozen_rule_version == 1
+
+        # Customer 1 finishes under frozen v1 (goal=2, reward=+50, NOT +120)
+        pts_pre_v1 = BusinessMembership.objects.get(pk=membership.id).points_balance
+        client.force_authenticate(actors['cashier'])
+        a2 = client.post(activity_url, {
+            'membershipId': str(membership.id), 'activityType': 'purchase',
+            'purchaseCents': 5000, 'pointsAwarded': 5, 'stampsAdded': 0, 'reason': 'V1 paso 2',
+        }, format='json', HTTP_IDEMPOTENCY_KEY='ll30-step2-c1')
+        assert a2.status_code == 201
+        cm_c1.refresh_from_db()
+        assert cm_c1.status == 'completed' and cm_c1.progress == 2
+        assert BusinessMembership.objects.get(pk=membership.id).points_balance == pts_pre_v1 + 5 + 50
+
+        # New participant (follower) enrolls on v2 rules (frozen_goal=5, frozen_rule_version=2)
+        b1 = client.post(activity_url, {
+            'membershipId': str(follower_mem.id), 'activityType': 'purchase',
+            'purchaseCents': 5000, 'pointsAwarded': 5, 'stampsAdded': 0, 'reason': 'V1 follower paso 1',
+        }, format='json', HTTP_IDEMPOTENCY_KEY='ll30-step1-f')
+        assert b1.status_code == 201
+        cm_f = CustomerMission.objects.get(mission_id=m_v1_id, customer=follower_profile)
+        assert cm_f.frozen_goal == 5 and cm_f.frozen_rule_version == 2 and cm_f.status == 'pending'
+
+        # Cannot delete mission with participants (409); expired mission leaves active discovery while remaining in history
+        client.force_authenticate(actors['owner'])
+        assert client.delete(f'{missions_ep}{m_v1_id}/').status_code == 409
+        exp_ms = Mission.objects.create(
+            business=business, name='Expirada V1', category='frequency',
+            mission_scope='v1_custom', goal=3, reward_points=10,
+            ends_at=dj_tz.now() - timedelta(minutes=10), active=True,
+        )
+        CustomerMission.objects.create(
+            mission=exp_ms, customer=customer, progress=1,
+            frozen_goal=3, frozen_rule_version=1, status='pending',
+        )
+        client.force_authenticate(actors['customer'])
+        v1_disc = client.get(f'/api/discovery/{business.slug}/?phase=v1')
+        assert v1_disc.status_code == 200
+        assert all(row['id'] != str(exp_ms.id) for row in v1_disc.data['missions'])
+        assert any(row['mission_id'] == str(exp_ms.id) and row['expired'] is True for row in v1_disc.data['mission_history'])
+
     # Cleanup test business
     inactive_biz.delete()
 

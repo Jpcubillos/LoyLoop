@@ -67,7 +67,10 @@ def main():
     assert client.patch(base+reward_id+'/',{'name':'Updated'},format='json').status_code==200
     assert Reward.objects.get(pk=reward_id).business_id==business.id
     assert client.patch(base,{},format='json').status_code==405
-    assert client.post(f'/api/businesses/{business.id}/missions/',{'name':'Bad','category':'frequency','goal':0},format='json').status_code==400
+    from django.test.utils import override_settings
+    assert client.post(f'/api/businesses/{business.id}/missions/',{'name':'Bad','category':'frequency','goal':1},format='json').status_code==403
+    with override_settings(LOYLOOP_V1_MISSIONS_ENABLED=True):
+        assert client.post(f'/api/businesses/{business.id}/missions/',{'name':'Bad','category':'frequency','goal':0},format='json').status_code==400
     client.force_authenticate(actors['cashier'])
     assert client.post(base,{'name':'Forbidden','type':'product'},format='json').status_code==403
     client.force_authenticate(actors['other'])
