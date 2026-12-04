@@ -19,6 +19,8 @@ async function main() {
   let duplicate = false;
   let loginValid = false;
   let passwordUpdates = 0;
+  let recoveryRevocations = 0;
+  const guardedActions = new Set();
   const user = {
     id: "00000000-0000-0000-0000-000000000001",
     email: "test@example.com",
@@ -42,8 +44,25 @@ async function main() {
   await page.route("**/api/**", async route => {
     const request=route.request();const path=new URL(request.url()).pathname;
     if(request.method()==="OPTIONS")return route.fulfill({status:204,headers:{"access-control-allow-origin":"*","access-control-allow-headers":"authorization,content-type","access-control-allow-methods":"GET,POST,OPTIONS"}});
-    const body=path==="/api/customer-identity/"?{customer_id:"10000000-0000-0000-0000-000000000001"}:path==="/api/discovery/"?{catalog:[],memberships:[],activity:[],rewards:[],campaigns:[]}:{};
-    assert.ok(request.headers().authorization || path==="/api/discovery/");
+    let body = {};
+    if (path === "/api/v1/auth/guard/") {
+      assert.equal(request.method(), "POST");
+      assert.equal(request.headers().authorization, undefined);
+      const { action, email } = request.postDataJSON();
+      assert.ok(["login", "signup", "recovery", "resend"].includes(action));
+      assert.equal(email, user.email);
+      guardedActions.add(action);
+      body = { ok: true };
+    } else if (path === "/api/discovery/") {
+      body = { catalog: [], memberships: [], activity: [], rewards: [], campaigns: [] };
+    } else {
+      assert.equal(request.headers().authorization, `Bearer ${session.access_token}`);
+      if (path === "/api/customer-identity/") body = { customer_id: user.id };
+      if (path === "/api/v1/session/revoke/" && request.postDataJSON().reason === "recovery") {
+        assert.deepEqual(request.postDataJSON(), { scope: "global", reason: "recovery" });
+        recoveryRevocations++;
+      }
+    }
     return route.fulfill({status:200,contentType:"application/json",headers:{"access-control-allow-origin":"*"},body:JSON.stringify(body)});
   });
   await page.route("**/*.supabase.co/**", async (route) => {
@@ -210,6 +229,8 @@ async function main() {
       )
       .waitFor();
     assert.equal(passwordUpdates, 1);
+    assert.equal(recoveryRevocations, 1);
+    assert.deepEqual([...guardedActions].sort(), ["login", "recovery", "signup"]);
     const storedSessions = await page.evaluate(() =>
       Object.keys(localStorage).filter((k) => /auth-token$|recovery/.test(k)),
     );
