@@ -469,10 +469,14 @@ def main():
     assert detail_res.data['business']['points_balance'] == 195
     assert len(detail_res.data['missions']) == 0 # MVP hides missions
 
-    # V1 phase exposes missions
-    detail_v1 = client.get(f'/api/discovery/{business.slug}/?phase=v1')
-    assert detail_v1.status_code == 200
-    assert len(detail_v1.data['missions']) >= 1
+    # Server-side gating: ?phase=v1 must NOT unlock V1 missions when LOYLOOP_V1_MISSIONS_ENABLED is False
+    from django.test.utils import override_settings
+    detail_v1_blocked = client.get(f'/api/discovery/{business.slug}/?phase=v1')
+    assert detail_v1_blocked.status_code == 200 and len(detail_v1_blocked.data['missions']) == 0
+    with override_settings(LOYLOOP_V1_MISSIONS_ENABLED=True):
+        detail_v1 = client.get(f'/api/discovery/{business.slug}/?phase=v1')
+        assert detail_v1.status_code == 200
+        assert len(detail_v1.data['missions']) >= 1
 
     # LL-123: Benefits catalog in discovery classifies rewards and campaigns with calculated eligibility
     assert 'rewards' in disc_auth.data
@@ -785,6 +789,111 @@ def main():
     # Lowering quota below redemptions (2 -> 0 or adding redemption then lowering) is blocked; pause/unpublish preserves history
     other_mem.delete()
 
+    # MVP Phase 4A (MIS-01..MIS-12): Basic missions from confirmed visits & purchases + atomic reversals
+    from loyalty.models import CustomerMission, MissionCompletion, MissionContribution
+    client.force_authenticate(actors['owner'])
+    visit_mission = Mission.objects.create(
+        business=business, name='3 visitas confirmadas', category='frequency',
+        mission_scope='basic_mvp', template_code='confirmed_visits',
+        goal=3, reward_points=30, active=True,
+    )
+    purchase_mission = Mission.objects.create(
+        business=business, name='2 compras confirmadas', category='frequency',
+        mission_scope='basic_mvp', template_code='confirmed_purchases',
+        goal=2, reward_points=40, active=True,
+    )
+    other_visit_mission = Mission.objects.create(
+        business=other, name='Visita otro tenant', category='frequency',
+        mission_scope='basic_mvp', template_code='confirmed_visits',
+        goal=1, reward_points=25, active=True,
+    )
+
+    # MIS-02 & MIS-04: QR/preview/unauthorized actor produce zero mission increment
+    client.force_authenticate(actors['customer'])
+    assert client.post(activity_url, {'membershipId': str(membership.id), 'activityType': 'visit', 'reason': 'No cliente'}, format='json', HTTP_IDEMPOTENCY_KEY='mis-unauth-1').status_code == 403
+    assert CustomerMission.objects.filter(customer=customer, mission=visit_mission).count() == 0
+
+    # MIS-01 & MIS-03: Visit activity increments ONLY confirmed_visits; replay with different activityType raises 409
+    client.force_authenticate(actors['cashier'])
+    v1 = client.post(activity_url, {
+        'membershipId': str(membership.id), 'activityType': 'visit', 'pointsAwarded': 0, 'stampsAdded': 0,
+        'reason': 'Visita confirmada #1',
+    }, format='json', HTTP_IDEMPOTENCY_KEY='mis-visit-001')
+    assert v1.status_code == 201 and v1.data['activityType'] == 'visit'
+    assert client.post(activity_url, {
+        'membershipId': str(membership.id), 'activityType': 'visit', 'pointsAwarded': 0, 'stampsAdded': 0,
+        'reason': 'Visita confirmada #1',
+    }, format='json', HTTP_IDEMPOTENCY_KEY='mis-visit-001').status_code == 200
+    assert client.post(activity_url, {
+        'membershipId': str(membership.id), 'activityType': 'purchase', 'pointsAwarded': 10, 'stampsAdded': 0,
+        'reason': 'Visita confirmada #1',
+    }, format='json', HTTP_IDEMPOTENCY_KEY='mis-visit-001').status_code == 409
+    cm_visit = CustomerMission.objects.get(mission=visit_mission, customer=customer)
+    assert cm_visit.progress == 1 and cm_visit.status == 'pending'
+    assert CustomerMission.objects.filter(mission=purchase_mission, customer=customer).count() == 0
+    assert CustomerMission.objects.filter(mission=other_visit_mission, customer=customer).count() == 0
+
+    # MIS-05: Concurrent completion on purchase_mission (goal=2) issues MissionCompletion and reward points ONCE
+    pts_pre_mis = BusinessMembership.objects.get(pk=membership.id).points_balance
+    def fire_purchase(idx):
+        try:
+            w = Client(HTTP_HOST='localhost')
+            w.force_authenticate(actors['cashier'])
+            return w.post(activity_url, {
+                'membershipId': str(membership.id), 'activityType': 'purchase',
+                'purchaseCents': 5000, 'pointsAwarded': 5, 'stampsAdded': 0,
+                'reason': f'Compra concurrente {idx}',
+            }, format='json', HTTP_IDEMPOTENCY_KEY=f'mis-purch-race-{idx}').status_code
+        finally:
+            connections['default'].close()
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        p_statuses = list(pool.map(fire_purchase, [1, 2]))
+    assert p_statuses == [201, 201], p_statuses
+    cm_purch = CustomerMission.objects.get(mission=purchase_mission, customer=customer)
+    assert cm_purch.progress == 2 and cm_purch.status == 'completed'
+    assert MissionCompletion.objects.filter(customer_mission=cm_purch).count() == 1
+    assert BusinessMembership.objects.get(pk=membership.id).points_balance == pts_pre_mis + 10 + 40
+
+    # MIS-06 & MIS-07: Authorized reversal adjusts progress across goal boundary; repeat reversal fails 409; re-reaching goal never duplicates completion reward
+    client.force_authenticate(actors['cashier'])
+    p_receipt_id = ActivityReceipt.objects.get(business=business, reference='mis-purch-race-1').id
+    rev_ep = f'/api/v1/businesses/{business.id}/activities/{p_receipt_id}/reverse/'
+    assert client.post(rev_ep, {'reason': 'No autorizado cajero'}, format='json').status_code == 403
+    client.force_authenticate(actors['owner'])
+    rev_res = client.post(rev_ep, {'reason': 'Devolución de compra'}, format='json')
+    assert rev_res.status_code == 200 and rev_res.data['status'] == 'reversed'
+    assert client.post(rev_ep, {'reason': 'Doble reverso'}, format='json').status_code == 409
+    cm_purch.refresh_from_db()
+    assert cm_purch.progress == 1 and cm_purch.status == 'pending'
+    assert MissionCompletion.objects.filter(customer_mission=cm_purch).count() == 1  # Audit preserved!
+    pts_after_rev = BusinessMembership.objects.get(pk=membership.id).points_balance
+
+    # Re-reaching goal with new confirmed purchase moves back to completed without awarding 40 mission points again
+    client.force_authenticate(actors['cashier'])
+    re_purch = client.post(activity_url, {
+        'membershipId': str(membership.id), 'activityType': 'purchase',
+        'purchaseCents': 5000, 'pointsAwarded': 5, 'stampsAdded': 0,
+        'reason': 'Nueva compra confirmada',
+    }, format='json', HTTP_IDEMPOTENCY_KEY='mis-purch-recomplete-1')
+    assert re_purch.status_code == 201
+    cm_purch.refresh_from_db()
+    assert cm_purch.progress == 2 and cm_purch.status == 'completed'
+    assert MissionCompletion.objects.filter(customer_mission=cm_purch).count() == 1
+    assert BusinessMembership.objects.get(pk=membership.id).points_balance == pts_after_rev + 5  # +5 activity only, NO +40 duplicate!
+
+    # MIS-10 & MIS-11: /api/v1/me/missions/ and discovery basic_missions isolate customers while blocking ?phase=v1 when disabled
+    client.force_authenticate(actors['customer'])
+    me_mis = client.get('/api/v1/me/missions/')
+    assert me_mis.status_code == 200 and len(me_mis.data) == 2
+    disc_basic = client.get(f'/api/discovery/{business.slug}/?phase=v1')
+    assert disc_basic.status_code == 200
+    assert len(disc_basic.data['basic_missions']) == 2
+    assert len(disc_basic.data['missions']) == 0  # Server flag still False!
+    client.force_authenticate(follower)
+    follower_mis = client.get('/api/v1/me/missions/')
+    assert follower_mis.status_code == 200 and len(follower_mis.data) == 0
+
     # Cleanup test business
     inactive_biz.delete()
 
@@ -796,6 +905,8 @@ def main():
     client.force_authenticate(actors['customer'])
     assert client.delete('/api/v1/me/account/',format='json').status_code==204
     assert ActivityReceipt.objects.filter(customer_id=customer.id).count()==0
+    assert MissionContribution.objects.filter(customer_id=customer.id).count()==0
+    assert MissionCompletion.objects.filter(customer_id=customer.id).count()==0
     assert RewardRedemption.objects.filter(customer_id=customer.id).count()==0
     assert IdentityChallenge.objects.filter(customer_id=customer.id).count()==0
     assert not BusinessMembership.objects.filter(customer_id=customer.id).exists()

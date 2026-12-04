@@ -344,6 +344,80 @@ export function CommerceProfileView({
             </div>
           )}
 
+          {/* Misiones básicas MVP (por visitas y compras confirmadas) */}
+          {profile.basicMissions && profile.basicMissions.length > 0 && (
+            <div className="space-y-3">
+              <div className="flex items-center justify-between">
+                <h3 className="text-sm font-black text-slate-900">Misiones básicas</h3>
+                <span className="text-[11px] font-semibold text-muted">
+                  Solo actividades confirmadas
+                </span>
+              </div>
+              <div className="space-y-2">
+                {profile.basicMissions.map((bm) => {
+                  const pct = Math.min(100, Math.round((bm.progress / Math.max(1, bm.goal)) * 100));
+                  const completed = bm.status === "completed";
+                  return (
+                    <div
+                      key={bm.id}
+                      className="rounded-xl border border-line bg-white p-4 shadow-sm"
+                    >
+                      <div className="flex items-start justify-between gap-3">
+                        <div>
+                          <span className="inline-block rounded-full bg-brand-50 px-2 py-0.5 text-[10px] font-bold text-brand-700">
+                            {bm.templateCode === "confirmed_visits"
+                              ? "Visitas confirmadas"
+                              : "Compras confirmadas"}
+                          </span>
+                          <p className="mt-1.5 text-sm font-bold text-slate-900">{bm.name}</p>
+                          {bm.description && (
+                            <p className="mt-0.5 text-xs text-muted">{bm.description}</p>
+                          )}
+                        </div>
+                        <span
+                          className={`shrink-0 rounded-full px-2.5 py-0.5 text-[11px] font-bold ${
+                            completed
+                              ? "bg-emerald-50 text-emerald-700"
+                              : "bg-slate-100 text-slate-700"
+                          }`}
+                        >
+                          {completed ? "Completada" : "Pendiente"}
+                        </span>
+                      </div>
+                      <div className="mt-3">
+                        <div className="mb-1 flex items-center justify-between text-xs font-semibold">
+                          <span className="text-slate-700">
+                            {isMember
+                              ? `${bm.progress} / ${bm.goal}`
+                              : `Meta: ${bm.goal}`}
+                          </span>
+                          {bm.rewardPoints > 0 && (
+                            <span className="text-brand-600">+{bm.rewardPoints} pts de fidelidad</span>
+                          )}
+                        </div>
+                        <div
+                          role="progressbar"
+                          aria-valuenow={isMember ? bm.progress : 0}
+                          aria-valuemin={0}
+                          aria-valuemax={bm.goal}
+                          aria-label={bm.name}
+                          className="h-2 w-full overflow-hidden rounded-full bg-slate-100"
+                        >
+                          <div
+                            className={`h-full rounded-full transition-all ${
+                              completed ? "bg-emerald-500" : "bg-brand-500"
+                            }`}
+                            style={{ width: `${isMember ? pct : 0}%` }}
+                          />
+                        </div>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+          )}
+
           {/* Misiones (solo si están habilitadas en V1) */}
           {profile.missions.length > 0 && (
             <div className="space-y-3">

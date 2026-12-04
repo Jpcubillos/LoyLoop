@@ -24,7 +24,27 @@ export function ClaimValidator() {
   const [confirming, setConfirming] = useState(false);
   const [scanning, setScanning] = useState(false);
   const [preview, setPreview] = useState<PreviewData | null>(null);
+  const [businessSlug, setBusinessSlug] = useState("cafe-central");
+  const [businessId, setBusinessId] = useState<string | null>(null);
+  const [businessRole, setBusinessRole] = useState<string | null>(null);
   const scannerRef = useRef<any>(null);
+
+  useEffect(() => {
+    let active = true;
+    fetch("/api/backend/session/", { cache: "no-store" })
+      .then((res) => (res.ok ? res.json() : null))
+      .then((session) => {
+        if (!active || !session?.business_id) return;
+        setBusinessId(session.business_id);
+        setBusinessRole(session.business_role ?? null);
+        const match = (session.businesses || []).find((b: any) => b.id === session.business_id);
+        if (match?.slug) setBusinessSlug(match.slug);
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, []);
 
   // Paso 1: Inspeccionar / Previsualizar el código sin consumirlo
   async function inspectCode(targetCode = code) {
@@ -77,7 +97,7 @@ export function ClaimValidator() {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           code: preview.code,
-          businessSlug: "cafe-central"
+          businessSlug
         })
       });
 
@@ -287,6 +307,169 @@ export function ClaimValidator() {
             </div>
           </div>
         </div>
+      )}
+
+      {businessId && (
+        <OperatorActivityQuickPanel
+          businessId={businessId}
+          canReverse={businessRole === "owner" || businessRole === "manager"}
+        />
+      )}
+    </div>
+  );
+}
+
+function OperatorActivityQuickPanel({
+  businessId,
+  canReverse,
+}: {
+  businessId: string;
+  canReverse: boolean;
+}) {
+  const [open, setOpen] = useState(false);
+  const [identityCode, setIdentityCode] = useState("");
+  const [activityType, setActivityType] = useState<"purchase" | "visit">("purchase");
+  const [reason, setReason] = useState("Compra confirmada en caja");
+  const [busy, setBusy] = useState(false);
+  const [statusMsg, setStatusMsg] = useState<string | null>(null);
+  const [lastReceiptId, setLastReceiptId] = useState<string | null>(null);
+
+  async function recordActivity(e: React.FormEvent) {
+    e.preventDefault();
+    if (!identityCode.trim()) return;
+    setBusy(true);
+    setStatusMsg(null);
+    try {
+      const idRes = await fetch(`/api/backend/v1/businesses/${businessId}/identify/`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ token: identityCode.trim() }),
+      });
+      const idData = await idRes.json().catch(() => null);
+      if (!idRes.ok || !idData?.membershipId) {
+        throw new Error("No pudimos verificar el código de identificación del cliente.");
+      }
+      const key = typeof crypto !== "undefined" && crypto.randomUUID
+        ? `act-${crypto.randomUUID()}`
+        : `act-${Date.now()}`;
+      const actRes = await fetch(`/api/backend/v1/businesses/${businessId}/activities/`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "Idempotency-Key": key,
+        },
+        body: JSON.stringify({
+          membershipId: idData.membershipId,
+          activityType,
+          reason: reason.trim() || (activityType === "visit" ? "Visita confirmada" : "Compra confirmada"),
+          ...(activityType === "visit" ? { pointsAwarded: 0, stampsAdded: 0 } : {}),
+        }),
+      });
+      const actData = await actRes.json().catch(() => null);
+      if (!actRes.ok || !actData?.id) {
+        throw new Error("No se pudo registrar la actividad confirmada.");
+      }
+      setLastReceiptId(actData.id);
+      setIdentityCode("");
+      setStatusMsg(
+        activityType === "visit"
+          ? "Visita confirmada y contabilizada."
+          : "Compra confirmada y acreditada.",
+      );
+    } catch (err) {
+      setStatusMsg(err instanceof Error ? err.message : "Error al registrar actividad.");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function reverseLast() {
+    if (!lastReceiptId || !window.confirm("¿Reversar la última actividad registrada? Se ajustará el progreso de misiones asociadas.")) {
+      return;
+    }
+    setBusy(true);
+    try {
+      const res = await fetch(`/api/backend/v1/businesses/${businessId}/activities/${lastReceiptId}/reverse/`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ reason: "Reverso autorizado desde validador" }),
+      });
+      if (!res.ok) throw new Error("No fue posible reversar la actividad.");
+      setStatusMsg("Actividad reversada y auditoría registrada.");
+      setLastReceiptId(null);
+    } catch (err) {
+      setStatusMsg(err instanceof Error ? err.message : "Error al reversar.");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <div className="mt-5 border-t border-line pt-4">
+      <button
+        type="button"
+        onClick={() => setOpen((v) => !v)}
+        className="text-xs font-bold text-brand-600 hover:underline"
+      >
+        {open ? "Ocultar registro rápido de compra/visita" : "Registrar compra o visita confirmada"}
+      </button>
+      {open && (
+        <form onSubmit={recordActivity} className="mt-3 grid gap-2.5 rounded-lg border border-line bg-slate-50 p-3">
+          <div className="grid grid-cols-2 gap-2">
+            <button
+              type="button"
+              onClick={() => {
+                setActivityType("purchase");
+                setReason("Compra confirmada en caja");
+              }}
+              className={`rounded-lg px-3 py-1.5 text-xs font-bold ${
+                activityType === "purchase" ? "bg-brand-500 text-white" : "bg-white text-ink border border-line"
+              }`}
+            >
+              Compra confirmada
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setActivityType("visit");
+                setReason("Visita confirmada en sede");
+              }}
+              className={`rounded-lg px-3 py-1.5 text-xs font-bold ${
+                activityType === "visit" ? "bg-brand-500 text-white" : "bg-white text-ink border border-line"
+              }`}
+            >
+              Visita confirmada
+            </button>
+          </div>
+          <input
+            value={identityCode}
+            onChange={(e) => setIdentityCode(e.target.value)}
+            placeholder="Código de identificación temporal del cliente"
+            className="rounded-lg border border-line bg-white px-3 py-1.5 text-xs"
+            required
+          />
+          <input
+            value={reason}
+            onChange={(e) => setReason(e.target.value)}
+            placeholder="Motivo (5-200 caracteres)"
+            className="rounded-lg border border-line bg-white px-3 py-1.5 text-xs"
+            required
+          />
+          <button type="submit" disabled={busy} className="btn-primary text-xs">
+            {busy ? "Procesando..." : "Confirmar actividad"}
+          </button>
+          {canReverse && lastReceiptId && (
+            <button
+              type="button"
+              disabled={busy}
+              onClick={() => void reverseLast()}
+              className="btn-secondary text-xs text-rose-700"
+            >
+              Reversar última actividad ({lastReceiptId.slice(0, 8)})
+            </button>
+          )}
+          {statusMsg && <p className="text-xs font-semibold text-slate-700">{statusMsg}</p>}
+        </form>
       )}
     </div>
   );

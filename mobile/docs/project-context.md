@@ -154,3 +154,7 @@ Configuración pública del comercio (`is_published`, `timezone`, `opening_hours
 ## LL-126 — 2026-12-03
 
 Panel comercial unificado para recompensas y campañas (`CommercialOfferManager`), con vigencia (`starts_at`/`ends_at`), cupos seguros ante concurrencia, idempotencia en creación, protección `409` contra borrado físico con historial, preview de elegibilidad en servidor (`/offers/preview/`, `pointsDebited: 0`), `claim_action` tipado y gating MVP (`LOYLOOP_V1_MISSIONS_ENABLED=False`). Migración `0015_commercial_benefits_mvp`. Ver `docs/hus/LL-126.md`.
+
+## Misiones básicas MVP + LL-22 — 2026-12-03
+
+Plantillas fijas `confirmed_visits` y `confirmed_purchases` acopladas atómicamente a `record_confirmed_activity` y `reverse_confirmed_activity` mediante `mission_services.py`. Tablas `mission_contributions` (`unique(customer_mission, activity_receipt)`) y `mission_completions` (`OneToOne(customer_mission)`) con RLS, rol `loyloop_backend` y `ON DELETE CASCADE` (`0016_basic_missions_mvp`, `0017_mission_foreign_keys`). Discovery expone `basic_missions` y bloquea `?phase=v1` cuando `LOYLOOP_V1_MISSIONS_ENABLED=False`. Ver `docs/hus/MVP-misiones-basicas.md`.

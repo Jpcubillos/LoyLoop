@@ -51,6 +51,18 @@ export type Offer = {
   condition?: string;
 };
 export type RewardSummary = Offer;
+export type BasicMission = {
+  id: string;
+  name: string;
+  templateCode: string;
+  description: string;
+  goal: number;
+  progress: number;
+  status: "pending" | "completed";
+  rewardPoints: number;
+  onlyConfirmedActivities: boolean;
+};
+
 export type BusinessDetail = BusinessSummary & {
   currentStamps: number;
   requiredStamps: number;
@@ -58,6 +70,7 @@ export type BusinessDetail = BusinessSummary & {
   rewards: Offer[];
   campaigns: Offer[];
   missions: Offer[];
+  basicMissions?: BasicMission[];
   locations: {
     id: string;
     name: string;
@@ -566,7 +579,7 @@ export async function getBusinessDetail(slug: string): Promise<BusinessDetail> {
           condition: c.condition,
         };
       }),
-    missions: (missions.data ?? [])
+      missions: (missions.data ?? [])
       .filter((m) => isCurrent(m.starts_at, m.ends_at))
       .map((m) => {
         const audienceEligible = matchesAudience(m.audience_segment);
@@ -594,6 +607,17 @@ export async function getBusinessDetail(slug: string): Promise<BusinessDetail> {
               : 0,
         };
       }),
+    basicMissions: (result.basic_missions ?? []).map((bm) => ({
+      id: bm.id,
+      name: bm.name,
+      templateCode: bm.template_code,
+      description: bm.description || "",
+      goal: bm.goal || 1,
+      progress: bm.progress || 0,
+      status: bm.status === "completed" ? "completed" : "pending",
+      rewardPoints: bm.reward_points || 0,
+      onlyConfirmedActivities: bm.only_confirmed_activities !== false,
+    })),
     locations: (result.business?.sedes ?? (business.address
       ? [{ id: business.id, name: "Sede principal", address: business.address }]
       : [])).map((sede) => {

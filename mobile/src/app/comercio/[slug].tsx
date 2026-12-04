@@ -19,6 +19,7 @@ import {
   Icon,
   IconButton,
   Pill,
+  Progress,
   Screen,
   SectionHeader,
   Sheet,
@@ -279,6 +280,52 @@ export default function ComercioDetalleScreen() {
                 ))}
               </ScrollView>
             </View>
+            {detail.basicMissions && detail.basicMissions.length > 0 && (
+              <View style={{ gap: 10 }}>
+                <SectionHeader title="Misiones básicas" />
+                {detail.basicMissions.map((bm) => (
+                  <View key={bm.id} style={[ui.card, { gap: 8 }]}>
+                    <View
+                      style={{
+                        flexDirection: "row",
+                        justifyContent: "space-between",
+                        alignItems: "center",
+                        gap: 8,
+                      }}
+                    >
+                      <Pill
+                        text={
+                          bm.templateCode === "confirmed_visits"
+                            ? "Visitas confirmadas"
+                            : "Compras confirmadas"
+                        }
+                      />
+                      <Txt
+                        size={11}
+                        weight="bold"
+                        color={bm.status === "completed" ? "#15803D" : c.muted}
+                      >
+                        {bm.status === "completed" ? "Completada" : "Pendiente"}
+                      </Txt>
+                    </View>
+                    <Txt weight="bold" size={14}>
+                      {bm.name}
+                    </Txt>
+                    <Progress
+                      value={
+                        detail.isMember ? bm.progress / Math.max(1, bm.goal) : 0
+                      }
+                    />
+                    <Txt size={12} color={c.muted}>
+                      {detail.isMember
+                        ? `${bm.progress} / ${bm.goal} confirmadas`
+                        : `Meta: ${bm.goal} confirmadas`}
+                      {bm.rewardPoints > 0 ? ` · +${bm.rewardPoints} pts` : ""}
+                    </Txt>
+                  </View>
+                ))}
+              </View>
+            )}
             {detail.missions.length > 0 && (
               <View style={{ gap: 10 }}>
                 <SectionHeader title="Misiones activas" />

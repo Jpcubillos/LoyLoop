@@ -2,7 +2,7 @@
 from django.urls import path
 from .v1_api import (MyProfileView, BusinessCatalogView, BusinessLocationsView,
     BusinessPreviewView, BusinessLogoUploadView, MyMembershipsView,
-    MerchantMembershipsView, MyPointsView, MerchantPointsView,
+    MerchantMembershipsView, MyPointsView, MyMissionsView, MerchantPointsView,
     MyStampCardsView, MerchantStampCardsView, IdentityIssueView,
     IdentityVerifyView, PlanCatalogView, BusinessPlanView, PlatformOverviewView,
     BusinessAwardRulesView, ReverseActivityView)
@@ -20,6 +20,7 @@ urlpatterns=[
     path('me/profile/',MyProfileView.as_view()),
     path('me/memberships/',MyMembershipsView.as_view()),
     path('me/points/',MyPointsView.as_view()),
+    path('me/missions/',MyMissionsView.as_view()),
     path('me/stamps/',MyStampCardsView.as_view()),
     path('me/identity/',CustomerIdentityView.as_view()),
     path('me/account/',AccountView.as_view()),

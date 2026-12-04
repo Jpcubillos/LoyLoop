@@ -110,6 +110,19 @@ export type DiscoveryDetail = {
     eligible?: boolean;
     condition?: string;
   } & Dates & Audience)[];
+  basic_missions?: {
+    id: string;
+    name: string;
+    template_code: string;
+    description?: string | null;
+    goal: number;
+    progress: number;
+    status: "pending" | "completed";
+    reward_points: number;
+    completed_at?: string | null;
+    has_completion?: boolean;
+    only_confirmed_activities?: boolean;
+  }[];
   progress: {
     mission_id: string;
     progress: number;

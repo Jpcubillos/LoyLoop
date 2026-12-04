@@ -320,7 +320,7 @@ def set_business_award_rule(*, business, points_per_purchase, stamps_per_purchas
 @transaction.atomic
 def record_confirmed_activity(*, business, membership_id, actor_id, reference,
                               points=None, stamps=None, card_id=None, reason='',
-                              purchase_cents=None, location_id=None):
+                              purchase_cents=None, location_id=None, activity_type='purchase'):
     """A verified merchant records ONE externally confirmed activity.
 
     The business+reference constraint and advisory key lock serialize duplicate
@@ -329,6 +329,8 @@ def record_confirmed_activity(*, business, membership_id, actor_id, reference,
     Rules are versioned per business; changes never alter historical records.
     """
     reference = _reference(reference)
+    if activity_type not in {'purchase', 'visit'}:
+        invalid('Tipo de actividad no valido. Usa purchase o visit.')
     # Resolve a replay against the original award, even if rule defaults changed.
     with connection.cursor() as cursor:
         cursor.execute('SELECT pg_advisory_xact_lock(hashtextextended(%s, 73))',
@@ -338,17 +340,17 @@ def record_confirmed_activity(*, business, membership_id, actor_id, reference,
     rule_version = active_rule.version
 
     if points is None:
-        points = existing.points_awarded if existing else active_rule.points_per_purchase
+        points = existing.points_awarded if existing else (0 if activity_type == 'visit' else active_rule.points_per_purchase)
     if stamps is None:
         stamps = existing.stamps_awarded if existing else (
-            active_rule.stamps_per_purchase if active_rule.stamps_enabled else 0
+            0 if activity_type == 'visit' else (active_rule.stamps_per_purchase if active_rule.stamps_enabled else 0)
         )
 
     if not isinstance(points, int) or isinstance(points, bool) or not 0 <= points <= 100000:
         invalid('Puntos fuera de rango.')
     if not isinstance(stamps, int) or isinstance(stamps, bool) or not 0 <= stamps <= 20:
         invalid('Sellos fuera de rango.')
-    if not (points or stamps):
+    if activity_type == 'purchase' and not (points or stamps):
         invalid('La actividad debe acreditar puntos o sellos.')
     if not isinstance(reason, str) or not 5 <= len(reason.strip()) <= 200:
         invalid('Indica el motivo de la actividad confirmada (5-200 caracteres).')
@@ -361,7 +363,8 @@ def record_confirmed_activity(*, business, membership_id, actor_id, reference,
     except (ValueError, TypeError):
         invalid('Identificador no valido.')
     payload = {'membership_id': str(member_id), 'points': points, 'stamps': stamps,
-               'card_id': str(card_uuid) if card_uuid else None, 'reason': reason.strip()}
+               'card_id': str(card_uuid) if card_uuid else None, 'reason': reason.strip(),
+               'activity_type': activity_type}
     if purchase_cents is not None:
         payload['purchase_cents'] = purchase_cents
     if loc_uuid is not None:
@@ -371,7 +374,7 @@ def record_confirmed_activity(*, business, membership_id, actor_id, reference,
         if existing.fingerprint != fingerprint:
             raise Conflict('La referencia pertenece a una actividad diferente.')
         return existing, False
-    if active_rule.min_purchase_cents and (purchase_cents or 0) < active_rule.min_purchase_cents:
+    if activity_type == 'purchase' and active_rule.min_purchase_cents and (purchase_cents or 0) < active_rule.min_purchase_cents:
         invalid('El importe de la compra no alcanza el minimo de la regla vigente.')
     location = None
     location_snapshot = {}
@@ -408,19 +411,25 @@ def record_confirmed_activity(*, business, membership_id, actor_id, reference,
     event = LoyaltyEvent.objects.create(business=business, customer_id=member.customer_id,
         event_type='purchase', points_delta=points,
         metadata={'reference': reference, 'stamps_awarded': stamps, 'rule_version': rule_version,
+                  'activity_type': activity_type,
                   'stamp_card_id': str(card.id) if card else None, 'reason': reason.strip(),
                   'purchase_cents': purchase_cents,
                   **({'location': location_snapshot} if location_snapshot else {})})
     receipt = ActivityReceipt.objects.create(business=business, customer_id=member.customer_id,
         event=event, reference=reference, fingerprint=fingerprint, actor_id=actor_id,
+        activity_type=activity_type, status='confirmed',
         points_awarded=points, stamps_awarded=stamps, card=card, rule_version=rule_version,
         location=location, location_snapshot=location_snapshot)
+    from .mission_services import apply_activity_to_basic_missions
+    apply_activity_to_basic_missions(receipt)
     audit_success(actor_id, business.id)
     return receipt, True
 
 
 def activity_result(receipt):
     return {'id': str(receipt.id), 'eventId': str(receipt.event_id),
+            'activityType': receipt.activity_type,
+            'status': receipt.status,
             'pointsAwarded': receipt.points_awarded, 'stampsAwarded': receipt.stamps_awarded,
             'ruleVersion': receipt.rule_version,
             'locationSnapshot': receipt.location_snapshot or None,
@@ -465,10 +474,13 @@ def reverse_confirmed_activity(*, business, receipt_id, actor_id, reason=''):
             )
             card.updated_at = timezone.now()
             card.save(update_fields=['current_stamps', 'updated_at'])
+    receipt.status = 'reversed'
     receipt.reversed_at = timezone.now()
     receipt.reversed_by = actor_id
     receipt.reversal_reason = reason.strip()
-    receipt.save(update_fields=['reversed_at', 'reversed_by', 'reversal_reason'])
+    receipt.save(update_fields=['status', 'reversed_at', 'reversed_by', 'reversal_reason'])
+    from .mission_services import reverse_activity_from_missions
+    mission_reversals = reverse_activity_from_missions(receipt, actor_id, reason)
     # Reversals are recorded as purchase adjustments with negative points; NEVER as a redemption.
     LoyaltyEvent.objects.create(
         business=business, customer=member.customer, event_type='purchase',
@@ -476,7 +488,8 @@ def reverse_confirmed_activity(*, business, receipt_id, actor_id, reason=''):
         metadata={'reversal': True, 'reversed_receipt_id': str(receipt.id), 'label': 'Reverso de actividad', 'reason': reason.strip()}
     )
     audit_success(actor_id, business.id)
-    return {'ok': True, 'receiptId': str(receipt.id), 'reversedAt': receipt.reversed_at.isoformat()}
+    return {'ok': True, 'receiptId': str(receipt.id), 'status': receipt.status,
+            'reversedAt': receipt.reversed_at.isoformat(), 'missionReversals': mission_reversals}
 
 
 @transaction.atomic

@@ -192,9 +192,23 @@ class Mission(models.Model):
     business = models.ForeignKey('Business', on_delete=models.CASCADE, db_column='business_id')
     name = models.TextField()
     category = models.TextField()
+    mission_scope = models.CharField(
+        max_length=16,
+        choices=[('basic_mvp', 'basic_mvp'), ('v1_custom', 'v1_custom')],
+        default='v1_custom',
+        db_default='v1_custom',
+    )
+    template_code = models.CharField(
+        max_length=32,
+        null=True,
+        blank=True,
+        choices=[('confirmed_visits', 'confirmed_visits'), ('confirmed_purchases', 'confirmed_purchases')],
+    )
     description = models.TextField(null=True, blank=True)
     goal = models.IntegerField(default=1, db_default=1)
     reward_points = models.IntegerField(default=0, db_default=0)
+    rule_version = models.PositiveIntegerField(default=1, db_default=1)
+    redemption_limit = models.PositiveIntegerField(null=True, blank=True)
     audience_segment = models.TextField(default='active', db_default='active')
     duration_type = models.TextField(default='indefinite', db_default='indefinite')
     starts_at = models.DateTimeField(null=True, blank=True)
@@ -205,10 +219,20 @@ class Mission(models.Model):
         db_table = 'missions'
         constraints = [
             models.CheckConstraint(condition=Q(category__in=['frequency', 'referral', 'offpeak', 'minipay', 'review']), name='missions_category_check'),
+            models.CheckConstraint(condition=Q(mission_scope__in=['basic_mvp', 'v1_custom']), name='missions_scope_check'),
+            models.CheckConstraint(
+                condition=Q(mission_scope='v1_custom') | Q(template_code__in=['confirmed_visits', 'confirmed_purchases']),
+                name='missions_basic_template_ck',
+            ),
             models.CheckConstraint(condition=Q(goal__gt=0), name='missions_goal_check'),
             models.CheckConstraint(condition=Q(reward_points__gte=0), name='missions_reward_points_check'),
             models.CheckConstraint(condition=Q(audience_segment__in=['inactive', 'at_risk', 'active', 'vip']), name='missions_audience_segment_check'),
             models.CheckConstraint(condition=Q(duration_type__in=['indefinite', 'one_hour', 'custom']), name='missions_duration_type_check'),
+            models.UniqueConstraint(
+                fields=['business', 'template_code'],
+                condition=Q(mission_scope='basic_mvp', active=True),
+                name='missions_basic_active_tpl_uk',
+            ),
         ]
         indexes = [
             models.Index(fields=['business'], name='missions_business_idx'),
@@ -254,6 +278,15 @@ class CustomerMission(models.Model):
     mission = models.ForeignKey('Mission', on_delete=models.CASCADE, db_column='mission_id')
     customer = models.ForeignKey('CustomerProfile', on_delete=models.CASCADE, db_column='customer_id')
     progress = models.IntegerField(default=0, db_default=0)
+    frozen_goal = models.IntegerField(null=True, blank=True)
+    frozen_rule_version = models.PositiveIntegerField(default=1, db_default=1)
+    frozen_rule_snapshot = models.JSONField(default=dict, db_default={})
+    status = models.CharField(
+        max_length=16,
+        choices=[('pending', 'pending'), ('completed', 'completed')],
+        default='pending',
+        db_default='pending',
+    )
     completed_at = models.DateTimeField(null=True, blank=True)
     updated_at = models.DateTimeField(default=dj_timezone.now, db_default=TransactionNow())
     class Meta:
@@ -363,6 +396,18 @@ class ActivityReceipt(models.Model):
     card = models.ForeignKey('StampCard', null=True, blank=True, on_delete=models.SET_NULL)
     location = models.ForeignKey('BusinessLocation', null=True, blank=True, on_delete=models.SET_NULL, related_name='+')
     location_snapshot = models.JSONField(default=dict, db_default={})
+    activity_type = models.CharField(
+        max_length=16,
+        choices=[('purchase', 'purchase'), ('visit', 'visit')],
+        default='purchase',
+        db_default='purchase',
+    )
+    status = models.CharField(
+        max_length=16,
+        choices=[('confirmed', 'confirmed'), ('reversed', 'reversed')],
+        default='confirmed',
+        db_default='confirmed',
+    )
     reference = models.CharField(max_length=120)
     fingerprint = models.CharField(max_length=64)
     actor_id = models.UUIDField()
@@ -378,8 +423,10 @@ class ActivityReceipt(models.Model):
         db_table = 'activity_receipts'
         constraints = [
             models.UniqueConstraint(fields=['business', 'reference'], name='activity_tenant_reference_uk'),
-            models.CheckConstraint(condition=Q(points_awarded__gt=0) | Q(stamps_awarded__gt=0),
-                                   name='activity_nonzero_grant_ck'),
+            models.CheckConstraint(
+                condition=Q(points_awarded__gt=0) | Q(stamps_awarded__gt=0) | Q(activity_type='visit'),
+                name='activity_nonzero_grant_ck',
+            ),
         ]
 
 
@@ -479,4 +526,43 @@ class UserSessionCutoff(models.Model):
 
     class Meta:
         db_table = 'user_session_cutoffs'
+
+
+class MissionContribution(models.Model):
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, db_default=RandomUUID())
+    business = models.ForeignKey('Business', on_delete=models.CASCADE)
+    customer = models.ForeignKey('CustomerProfile', on_delete=models.CASCADE)
+    mission = models.ForeignKey('Mission', on_delete=models.CASCADE)
+    customer_mission = models.ForeignKey('CustomerMission', on_delete=models.CASCADE, related_name='contributions')
+    activity_receipt = models.ForeignKey('ActivityReceipt', on_delete=models.CASCADE, related_name='mission_contributions')
+    reversed_at = models.DateTimeField(null=True, blank=True)
+    reversal_reason = models.TextField(null=True, blank=True)
+    reversed_by_user_id = models.UUIDField(null=True, blank=True)
+    created_at = models.DateTimeField(default=dj_timezone.now, db_default=TransactionNow())
+
+    class Meta:
+        db_table = 'mission_contributions'
+        constraints = [
+            models.UniqueConstraint(fields=['customer_mission', 'activity_receipt'], name='mission_contrib_cm_receipt_uk'),
+        ]
+        indexes = [
+            models.Index(fields=['business', 'customer'], name='mission_contrib_biz_cust_idx'),
+        ]
+
+
+class MissionCompletion(models.Model):
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, db_default=RandomUUID())
+    business = models.ForeignKey('Business', on_delete=models.CASCADE)
+    customer = models.ForeignKey('CustomerProfile', on_delete=models.CASCADE)
+    mission = models.ForeignKey('Mission', on_delete=models.CASCADE)
+    customer_mission = models.OneToOneField('CustomerMission', on_delete=models.CASCADE, related_name='completion')
+    completed_at = models.DateTimeField(default=dj_timezone.now, db_default=TransactionNow())
+    reward_points_awarded = models.IntegerField(default=0, db_default=0)
+    result_snapshot = models.JSONField(default=dict, db_default={})
+
+    class Meta:
+        db_table = 'mission_completions'
+        indexes = [
+            models.Index(fields=['business', 'customer'], name='mission_comp_biz_cust_idx'),
+        ]
 

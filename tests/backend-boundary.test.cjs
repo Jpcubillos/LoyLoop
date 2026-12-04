@@ -531,3 +531,35 @@ test('LL-126: BFF proxy forwards Idempotency-Key safely and customer benefits pr
   assert.equal(benefits.items[0].actionType, 'discount_redeem');
   assert.equal(benefits.items[0].remainingQuota, 4);
 });
+
+test('MVP basic missions map in getCommerceProfile while keeping V1 missions hidden', async () => {
+  const { state, load } = fixture();
+  state.token = 'customer-session';
+  const customerApi = load('lib/data/customer.ts');
+  state.result = {
+    business: { id: '50000000-0000-0000-0000-000000000005', slug: 'cafe-central', name: 'Café Central', category: 'Cafetería', is_member: true },
+    membership: { id: 'mem-1', points_balance: 50, tier: 'Miembro' },
+    stamps: null,
+    rewards: [],
+    campaigns: [],
+    missions: [],
+    basic_missions: [{
+      id: 'bm-1',
+      name: '3 visitas confirmadas',
+      template_code: 'confirmed_visits',
+      description: 'Solo cuentan visitas confirmadas',
+      goal: 3,
+      progress: 2,
+      status: 'pending',
+      reward_points: 30,
+      only_confirmed_activities: true,
+    }],
+    activity: [],
+  };
+  const profile = await customerApi.getCommerceProfile('cafe-central');
+  assert.equal(profile.missions.length, 0);
+  assert.equal(profile.basicMissions.length, 1);
+  assert.equal(profile.basicMissions[0].templateCode, 'confirmed_visits');
+  assert.equal(profile.basicMissions[0].progress, 2);
+  assert.equal(profile.basicMissions[0].goal, 3);
+});

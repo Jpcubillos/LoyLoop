@@ -573,6 +573,19 @@ export type CommerceProfile = {
     eligible: boolean;
     condition: string;
   }>;
+  basicMissions?: Array<{
+    id: string;
+    name: string;
+    templateCode: string;
+    description: string;
+    goal: number;
+    progress: number;
+    status: "pending" | "completed";
+    rewardPoints: number;
+    completedAt?: string | null;
+    hasCompletion?: boolean;
+    onlyConfirmedActivities: boolean;
+  }>;
   history: Array<[string, string, string]>;
 };
 
@@ -660,6 +673,19 @@ export async function getCommerceProfile(slug: string, phase?: string): Promise<
           rewardPoints: ms.reward_points || 0,
           eligible: Boolean(ms.eligible),
           condition: ms.condition || `Meta: ${ms.goal}`,
+        })),
+        basicMissions: (data.basic_missions || []).map((bm: any) => ({
+          id: bm.id,
+          name: bm.name,
+          templateCode: bm.template_code || "confirmed_purchases",
+          description: bm.description || "",
+          goal: bm.goal || 1,
+          progress: bm.progress || 0,
+          status: bm.status === "completed" ? "completed" : "pending",
+          rewardPoints: bm.reward_points || 0,
+          completedAt: bm.completed_at ?? null,
+          hasCompletion: Boolean(bm.has_completion),
+          onlyConfirmedActivities: bm.only_confirmed_activities !== false,
         })),
         history: (data.activity || []).map((ev: any) => [
           "Reciente",

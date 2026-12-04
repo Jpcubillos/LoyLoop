@@ -29,8 +29,9 @@ from .location_validators import (
     validate_timezone,
 )
 from .models import (ActivityReceipt, Business, BusinessLocation, BusinessMembership,
-    BusinessPlanAssignment, CustomerProfile, IdentityChallenge, LoyaltyEvent,
-    PlatformBusinessApprover, StampCard, StampCompletion, BusinessAwardRule)
+    BusinessPlanAssignment, CustomerMission, CustomerProfile, IdentityChallenge,
+    LoyaltyEvent, MissionCompletion, PlatformBusinessApprover, StampCard,
+    StampCompletion, BusinessAwardRule)
 
 
 class DomainView(AuthenticatedView):
@@ -454,7 +455,7 @@ class MerchantPointsView(DomainView):
         # Tenant/role authorization must precede payload parsing and validation.
         # Unauthorized customers receive 403 even if the body is incomplete.
         business = business_for(request.user, business_id, {'owner','manager','cashier'})
-        strict(request.data, ['membershipId','pointsAwarded','stampsAdded','stampCardId','reason','purchaseCents','locationId'])
+        strict(request.data, ['membershipId','pointsAwarded','stampsAdded','stampCardId','reason','purchaseCents','locationId','activityType'])
         class Activity(serializers.Serializer):
             membershipId = serializers.UUIDField()
             pointsAwarded = serializers.IntegerField(min_value=0, max_value=100000, required=False, allow_null=True)
@@ -462,6 +463,7 @@ class MerchantPointsView(DomainView):
             purchaseCents = serializers.IntegerField(min_value=0, max_value=2147483647, required=False)
             stampCardId = serializers.UUIDField(required=False, allow_null=True)
             locationId = serializers.UUIDField(required=False, allow_null=True)
+            activityType = serializers.ChoiceField(choices=['purchase', 'visit'], required=False, default='purchase')
             reason = serializers.CharField(min_length=5, max_length=200, trim_whitespace=True)
         serializer = Activity(data=request.data)
         serializer.is_valid(raise_exception=True)
@@ -474,13 +476,16 @@ class MerchantPointsView(DomainView):
             points=value.get('pointsAwarded'), stamps=value.get('stampsAdded'),
             card_id=value.get('stampCardId'), reason=value['reason'],
             purchase_cents=value.get('purchaseCents'),
-            location_id=value.get('locationId'))
+            location_id=value.get('locationId'),
+            activity_type=value.get('activityType', 'purchase'))
         return Response(activity_result(receipt), status=201 if created else 200)
 
     def get(self, request, business_id):
         business = business_for(request.user, business_id, {'owner','manager'})
         rows = ActivityReceipt.objects.filter(business=business).order_by('-created_at','id')[:100]
         return Response([{'id': str(row.id), 'membershipCustomerId': str(row.customer_id),
+                          'activityType': row.activity_type,
+                          'status': row.status,
                           'pointsAwarded': row.points_awarded, 'stampsAwarded': row.stamps_awarded,
                           'ruleVersion': row.rule_version,
                           'locationSnapshot': row.location_snapshot or None,
@@ -488,6 +493,44 @@ class MerchantPointsView(DomainView):
                           'reversedAt': row.reversed_at.isoformat() if row.reversed_at else None,
                           'reversalReason': row.reversal_reason,
                           'createdAt': row.created_at.isoformat()} for row in rows])
+
+
+class MyMissionsView(DomainView):
+    def get(self, request):
+        customer = customer_for(request.user)
+        qs = (CustomerMission.objects
+              .select_related('mission', 'mission__business')
+              .filter(customer=customer, mission__mission_scope='basic_mvp')
+              .order_by('-updated_at', 'id'))
+        business_id = request.query_params.get('businessId')
+        if business_id:
+            qs = qs.filter(mission__business_id=business_id)
+        rows = list(qs[:100])
+        completed_cm_ids = set(
+            MissionCompletion.objects.filter(customer_mission_id__in=[r.id for r in rows])
+            .values_list('customer_mission_id', flat=True)
+        )
+        return Response([
+            {
+                'id': str(r.mission_id),
+                'missionId': str(r.mission_id),
+                'customerMissionId': str(r.id),
+                'businessId': str(r.mission.business_id),
+                'businessName': r.mission.business.name,
+                'businessSlug': r.mission.business.slug,
+                'name': r.mission.name,
+                'templateCode': r.mission.template_code,
+                'missionScope': r.mission.mission_scope,
+                'progress': r.progress,
+                'goal': r.frozen_goal or r.mission.goal,
+                'status': r.status,
+                'rewardPoints': r.mission.reward_points,
+                'completedAt': r.completed_at.isoformat() if r.completed_at else None,
+                'hasCompletion': r.id in completed_cm_ids,
+                'onlyConfirmedActivities': True,
+            }
+            for r in rows
+        ])
 
 
 class BusinessAwardRulesView(DomainView):

@@ -1,0 +1,228 @@
+"""Basic MVP mission tracking integrated atomically with confirmed activities."""
+from django.db.models import F, Q
+from django.utils import timezone
+from .models import (BusinessMembership, CustomerMission, LoyaltyEvent,
+                     Mission, MissionCompletion, MissionContribution)
+
+
+TEMPLATE_BY_ACTIVITY = {
+    'visit': 'confirmed_visits',
+    'purchase': 'confirmed_purchases',
+}
+
+
+def compute_member_tier_for_missions(points):
+    if points >= 500:
+        return 'VIP'
+    if points >= 250:
+        return 'Distinguido'
+    if points >= 100:
+        return 'Frecuente'
+    return 'Miembro'
+
+
+def _frozen_snapshot(mission):
+    return {
+        'name': mission.name,
+        'template_code': mission.template_code,
+        'goal': mission.goal,
+        'reward_points': mission.reward_points,
+        'rule_version': mission.rule_version,
+        'redemption_limit': mission.redemption_limit,
+    }
+
+
+def apply_activity_to_basic_missions(receipt):
+    """Apply ONE confirmed ActivityReceipt to matching active basic MVP missions.
+
+    Must execute inside record_confirmed_activity()'s atomic transaction while
+    BusinessMembership is locked. Never deducts local loyalty points and never
+    cross-counts visits as purchases or vice versa.
+    """
+    if receipt.status != 'confirmed' or receipt.reversed_at is not None:
+        return []
+    template_code = TEMPLATE_BY_ACTIVITY.get(receipt.activity_type)
+    if not template_code:
+        return []
+
+    now = timezone.now()
+    missions = list(
+        Mission.objects.select_for_update()
+        .filter(
+            business_id=receipt.business_id,
+            mission_scope='basic_mvp',
+            template_code=template_code,
+            active=True,
+        )
+        .filter(Q(starts_at__isnull=True) | Q(starts_at__lte=now))
+        .filter(Q(ends_at__isnull=True) | Q(ends_at__gt=now))
+        .order_by('id')
+    )
+    if not missions:
+        return []
+
+    updates = []
+    for mission in missions:
+        cm, created = CustomerMission.objects.get_or_create(
+            mission=mission,
+            customer_id=receipt.customer_id,
+            defaults={
+                'progress': 0,
+                'frozen_goal': mission.goal,
+                'frozen_rule_version': mission.rule_version,
+                'frozen_rule_snapshot': _frozen_snapshot(mission),
+                'status': 'pending',
+                'updated_at': now,
+            },
+        )
+        cm = CustomerMission.objects.select_for_update().get(pk=cm.pk)
+        if cm.frozen_goal is None:
+            cm.frozen_goal = mission.goal
+            cm.frozen_rule_version = mission.rule_version
+            cm.frozen_rule_snapshot = cm.frozen_rule_snapshot or _frozen_snapshot(mission)
+        target_goal = cm.frozen_goal
+
+        _, contrib_created = MissionContribution.objects.get_or_create(
+            customer_mission=cm,
+            activity_receipt=receipt,
+            defaults={
+                'business_id': receipt.business_id,
+                'customer_id': receipt.customer_id,
+                'mission': mission,
+            },
+        )
+        active_count = MissionContribution.objects.filter(
+            customer_mission=cm, reversed_at__isnull=True
+        ).count()
+        cm.progress = active_count
+
+        existing_completion = MissionCompletion.objects.filter(customer_mission=cm).first()
+        completed_now = False
+        if active_count >= target_goal:
+            if existing_completion:
+                cm.status = 'completed'
+                cm.completed_at = existing_completion.completed_at
+            else:
+                within_limit = (
+                    mission.redemption_limit is None
+                    or MissionCompletion.objects.filter(mission=mission).count() < mission.redemption_limit
+                )
+                if within_limit:
+                    comp = MissionCompletion.objects.create(
+                        business_id=receipt.business_id,
+                        customer_id=receipt.customer_id,
+                        mission=mission,
+                        customer_mission=cm,
+                        completed_at=now,
+                        reward_points_awarded=mission.reward_points or 0,
+                        result_snapshot={
+                            'mission_id': str(mission.id),
+                            'template_code': mission.template_code,
+                            'goal': target_goal,
+                            'rule_version': cm.frozen_rule_version,
+                            'receipt_id': str(receipt.id),
+                        },
+                    )
+                    cm.status = 'completed'
+                    cm.completed_at = comp.completed_at
+                    completed_now = True
+                    if mission.reward_points:
+                        membership = BusinessMembership.objects.select_for_update().get(
+                            business_id=receipt.business_id, customer_id=receipt.customer_id
+                        )
+                        membership.points_balance = F('points_balance') + mission.reward_points
+                        membership.save(update_fields=['points_balance'])
+                        membership.refresh_from_db(fields=['points_balance'])
+                        membership.tier = compute_member_tier_for_missions(membership.points_balance)
+                        membership.save(update_fields=['tier'])
+                        LoyaltyEvent.objects.create(
+                            business_id=receipt.business_id,
+                            customer_id=receipt.customer_id,
+                            event_type='mission_complete',
+                            points_delta=mission.reward_points,
+                            metadata={
+                                'mission_id': str(mission.id),
+                                'completion_id': str(comp.id),
+                                'receipt_id': str(receipt.id),
+                                'template_code': mission.template_code,
+                            },
+                        )
+        else:
+            cm.status = 'pending'
+
+        cm.updated_at = now
+        cm.save(update_fields=['progress', 'frozen_goal', 'frozen_rule_version', 'frozen_rule_snapshot', 'status', 'completed_at', 'updated_at'])
+
+        if contrib_created:
+            LoyaltyEvent.objects.create(
+                business_id=receipt.business_id,
+                customer_id=receipt.customer_id,
+                event_type='mission_progress',
+                points_delta=0,
+                metadata={
+                    'mission_id': str(mission.id),
+                    'template_code': mission.template_code,
+                    'receipt_id': str(receipt.id),
+                    'progress': active_count,
+                    'goal': target_goal,
+                },
+            )
+
+        updates.append({
+            'missionId': str(mission.id),
+            'templateCode': mission.template_code,
+            'progress': cm.progress,
+            'goal': target_goal,
+            'status': cm.status,
+            'completedNow': completed_now,
+        })
+    return updates
+
+
+def reverse_activity_from_missions(receipt, actor_id, reason=''):
+    """Idempotently reverse active mission contributions tied to a reversed ActivityReceipt.
+
+    Preserves MissionCompletion historical audit rows so a subsequent activity that
+    re-reaches target_goal will NOT issue completion points/results a second time.
+    """
+    now = timezone.now()
+    contribs = list(
+        MissionContribution.objects.select_for_update()
+        .filter(activity_receipt=receipt, reversed_at__isnull=True)
+        .order_by('id')
+    )
+    if not contribs:
+        return []
+
+    affected_cm_ids = []
+    for c in contribs:
+        c.reversed_at = now
+        c.reversed_by_user_id = actor_id
+        c.reversal_reason = (reason or '').strip()[:200]
+        c.save(update_fields=['reversed_at', 'reversed_by_user_id', 'reversal_reason'])
+        affected_cm_ids.append(c.customer_mission_id)
+
+    cms = list(
+        CustomerMission.objects.select_for_update()
+        .select_related('mission')
+        .filter(pk__in=affected_cm_ids)
+        .order_by('id')
+    )
+    updates = []
+    for cm in cms:
+        active_count = MissionContribution.objects.filter(
+            customer_mission=cm, reversed_at__isnull=True
+        ).count()
+        target_goal = cm.frozen_goal or cm.mission.goal
+        cm.progress = active_count
+        if active_count < target_goal:
+            cm.status = 'pending'
+        cm.updated_at = now
+        cm.save(update_fields=['progress', 'status', 'updated_at'])
+        updates.append({
+            'missionId': str(cm.mission_id),
+            'progress': cm.progress,
+            'goal': target_goal,
+            'status': cm.status,
+        })
+    return updates

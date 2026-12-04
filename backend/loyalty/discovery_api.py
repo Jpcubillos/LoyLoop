@@ -1,4 +1,5 @@
 """Read models for discovery; private progress is always scoped to verified identity."""
+from django.conf import settings
 from django.shortcuts import get_object_or_404
 from django.utils import timezone
 from django.db.models import Q, Sum
@@ -11,8 +12,9 @@ from .cutover import require_domain
 from .domain_services import segment
 from .location_validators import build_maps_url
 from .models import (Business, BusinessMembership, LoyaltyEvent, Reward,
-                     Campaign, Mission, StampCard, CustomerMission,
-                     RewardRedemption, CampaignRedemption, BusinessPlanAssignment)
+                     Campaign, Mission, MissionCompletion, StampCard,
+                     CustomerMission, RewardRedemption, CampaignRedemption,
+                     BusinessPlanAssignment)
 
 
 class DiscoveryView(APIView):
@@ -134,14 +136,52 @@ class DiscoveryView(APIView):
                     'created_at': c.created_at.isoformat() if c.created_at else None,
                 })
 
-            phase_v1 = (
+            v1_enabled = bool(getattr(settings, 'LOYLOOP_V1_MISSIONS_ENABLED', False))
+            phase_v1 = v1_enabled and (
                 request.query_params.get('phase') == 'v1'
                 or request.query_params.get('v1') == 'true'
                 or request.headers.get('X-LoyLoop-Phase') == 'v1'
             )
+
+            basic_defs = list(
+                Mission.objects.filter(business=business, mission_scope='basic_mvp', active=True)
+                .filter(Q(starts_at__isnull=True) | Q(starts_at__lte=now), Q(ends_at__isnull=True) | Q(ends_at__gt=now))
+                .order_by('template_code', '-created_at')
+            )
+            cm_by_mission = {}
+            completed_cm_ids = set()
+            if customer and member and basic_defs:
+                cms = list(CustomerMission.objects.filter(customer=customer, mission_id__in=[m.id for m in basic_defs]))
+                cm_by_mission = {cm.mission_id: cm for cm in cms}
+                if cms:
+                    completed_cm_ids = set(
+                        MissionCompletion.objects.filter(customer_mission_id__in=[c.id for c in cms])
+                        .values_list('customer_mission_id', flat=True)
+                    )
+            basic_missions_list = []
+            for bm in basic_defs:
+                cm = cm_by_mission.get(bm.id)
+                goal_val = (cm.frozen_goal if cm and cm.frozen_goal else bm.goal)
+                prog_val = cm.progress if cm else 0
+                basic_missions_list.append({
+                    'id': str(bm.id),
+                    'business_id': str(bm.business_id),
+                    'name': bm.name,
+                    'template_code': bm.template_code,
+                    'description': bm.description or '',
+                    'goal': goal_val,
+                    'progress': min(prog_val, goal_val),
+                    'raw_progress': prog_val,
+                    'status': cm.status if cm else 'pending',
+                    'reward_points': bm.reward_points,
+                    'completed_at': cm.completed_at.isoformat() if cm and cm.completed_at else None,
+                    'has_completion': bool(cm and cm.id in completed_cm_ids),
+                    'only_confirmed_activities': True,
+                })
+
             missions_list = []
             if phase_v1:
-                for m in Mission.objects.filter(business=business, active=True).order_by('-created_at'):
+                for m in Mission.objects.filter(business=business, mission_scope='v1_custom', active=True).order_by('-created_at'):
                     time_eligible = (m.starts_at is None or m.starts_at <= now) and (m.ends_at is None or m.ends_at > now)
                     segment_eligible = (m.audience_segment == user_segment) if (customer and member) else False
                     eligible = bool(member and segment_eligible and time_eligible)
@@ -232,8 +272,9 @@ class DiscoveryView(APIView):
                 'membership': membership_data,
                 'rewards': rewards_list,
                 'campaigns': campaigns_list,
+                'basic_missions': basic_missions_list,
                 'missions': missions_list,
-                'progress': list(CustomerMission.objects.filter(customer=customer, mission__business=business).values('mission_id', 'progress', 'completed_at')) if customer else [],
+                'progress': list(CustomerMission.objects.filter(customer=customer, mission__business=business).values('mission_id', 'progress', 'status', 'frozen_goal', 'completed_at')) if customer else [],
                 'activity': activity_list,
             })
 
@@ -382,14 +423,47 @@ class DiscoveryView(APIView):
                 'created_at': c.created_at.isoformat() if c.created_at else None,
             })
 
-        phase_v1 = (
+        v1_enabled = bool(getattr(settings, 'LOYLOOP_V1_MISSIONS_ENABLED', False))
+        phase_v1 = v1_enabled and (
             request.query_params.get('phase') == 'v1'
             or request.query_params.get('v1') == 'true'
             or request.headers.get('X-LoyLoop-Phase') == 'v1'
         )
+        basic_defs_all = list(
+            Mission.objects.filter(mission_scope='basic_mvp', active=True, business_id__in=list(biz_map.keys()))
+            .filter(Q(starts_at__isnull=True) | Q(starts_at__lte=now), Q(ends_at__isnull=True) | Q(ends_at__gt=now))
+            .order_by('business_id', 'template_code')
+        )
+        cat_cm_map = {}
+        if customer and basic_defs_all:
+            cat_cm_map = {
+                cm.mission_id: cm
+                for cm in CustomerMission.objects.filter(customer=customer, mission_id__in=[m.id for m in basic_defs_all])
+            }
+        basic_missions_list = []
+        for bm in basic_defs_all:
+            b = biz_map[bm.business_id]
+            cm = cat_cm_map.get(bm.id)
+            goal_val = cm.frozen_goal if cm and cm.frozen_goal else bm.goal
+            prog_val = cm.progress if cm else 0
+            basic_missions_list.append({
+                'id': str(bm.id),
+                'business_id': str(bm.business_id),
+                'business_name': b.name,
+                'business_slug': b.slug,
+                'name': bm.name,
+                'template_code': bm.template_code,
+                'description': bm.description or '',
+                'goal': goal_val,
+                'progress': min(prog_val, goal_val),
+                'status': cm.status if cm else 'pending',
+                'reward_points': bm.reward_points,
+                'only_confirmed_activities': True,
+            })
+
         missions_list = []
         if phase_v1:
-            for ms in Mission.objects.filter(active=True, business_id__in=list(biz_map.keys())).order_by('-created_at'):
+            for ms in Mission.objects.filter(mission_scope='v1_custom', active=True, business_id__in=list(biz_map.keys())).order_by('-created_at'):
                 b = biz_map[ms.business_id]
                 m = member_map.get(ms.business_id)
                 time_eligible = (ms.starts_at is None or ms.starts_at <= now) and (ms.ends_at is None or ms.ends_at > now)
@@ -435,5 +509,6 @@ class DiscoveryView(APIView):
             ).order_by('-created_at').values('business_id', 'event_type', 'points_delta', 'metadata', 'created_at')[:50]) if customer else [],
             'rewards': rewards_list,
             'campaigns': campaigns_list,
+            'basic_missions': basic_missions_list,
             'missions': missions_list,
         })
