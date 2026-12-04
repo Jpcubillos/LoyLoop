@@ -14,7 +14,9 @@ async function proxy(request:Request,context:{params:Promise<{path:string[]}>}) 
     }
     const url=new URL(request.url);
     const search=url.search;
-    const result=await backendRequest('/'+path.join('/')+'/'+search,request.method,body);
+    const rawIdem = request.headers.get('idempotency-key')?.trim();
+    const idemHeader = rawIdem && /^[A-Za-z0-9._:-]{8,128}$/.test(rawIdem) ? { 'Idempotency-Key': rawIdem } : undefined;
+    const result=await backendRequest('/'+path.join('/')+'/'+search,request.method,body,undefined,idemHeader);
     return result===undefined ? new NextResponse(null,{status:204}) : NextResponse.json(result,{headers:{'Cache-Control':'no-store'}});
   } catch(error) {
     return NextResponse.json({ok:false,message:'No pudimos completar la accion.'},{status:error instanceof BackendError ? error.status : 400});

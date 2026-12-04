@@ -150,3 +150,7 @@ MFA obligatorio (`aal2`) en servidor para `PlatformBusinessApprover` y configura
 ## LL-129 — 2026-12-03
 
 Configuración pública del comercio (`is_published`, `timezone`, `opening_hours`, categoría canónica, logo validado por URL/magic bytes) y gestión de sedes (`BusinessLocation` con coordenadas, horarios y bloqueo optimista `409`). Pausa lógica preserva snapshots históricos en `ActivityReceipt.location_snapshot` y oculta el comercio/sede pausada en `discovery` web y móvil. Preview en servidor (`previewOnly: True`) sin mutar estado. Migración `0014_business_settings_locations`. Ver `docs/hus/LL-129.md`.
+
+## LL-126 — 2026-12-03
+
+Panel comercial unificado para recompensas y campañas (`CommercialOfferManager`), con vigencia (`starts_at`/`ends_at`), cupos seguros ante concurrencia, idempotencia en creación, protección `409` contra borrado físico con historial, preview de elegibilidad en servidor (`/offers/preview/`, `pointsDebited: 0`), `claim_action` tipado y gating MVP (`LOYLOOP_V1_MISSIONS_ENABLED=False`). Migración `0015_commercial_benefits_mvp`. Ver `docs/hus/LL-126.md`.

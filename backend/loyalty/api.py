@@ -1,5 +1,8 @@
 """Authenticated business boundary; clients receive no database credentials."""
-from django.db import transaction
+import hashlib
+import json
+from django.conf import settings
+from django.db import IntegrityError, transaction
 from django.db.models.functions import Lower, Trim
 from django.shortcuts import get_object_or_404
 from rest_framework import serializers
@@ -11,7 +14,10 @@ from config.authentication import SupabaseAuthentication
 from config.audit import record_event
 from .access import account_for, business_for
 from .cutover import require_cutover
-from .models import AppUser, CustomerIdentity, CustomerProfile, Reward, Mission, Campaign, Business, PlatformBusinessApprover
+from .domain_services import Conflict, evaluate_offer_preview
+from .models import (AppUser, CustomerIdentity, CustomerProfile, Reward, Mission,
+                     Campaign, Business, PlatformBusinessApprover,
+                     RewardRedemption, CampaignRedemption)
 
 
 class AuthenticatedView(APIView):
@@ -103,44 +109,129 @@ class StrictSerializer(serializers.ModelSerializer):
 
 
 class RewardSerializer(StrictSerializer):
-    type = serializers.ChoiceField(choices=['discount','points','credit','product'])
-    audience_segment = serializers.ChoiceField(choices=['inactive','at_risk','active','vip'],required=False)
-    points_required = serializers.IntegerField(min_value=0,allow_null=True,required=False)
-    redemption_limit = serializers.IntegerField(min_value=1,allow_null=True,required=False)
-    credit_amount_cents = serializers.IntegerField(min_value=0,allow_null=True,required=False)
+    type = serializers.ChoiceField(choices=['discount', 'points', 'credit', 'product'])
+    audience_segment = serializers.ChoiceField(choices=['inactive', 'at_risk', 'active', 'vip'], required=False)
+    points_required = serializers.IntegerField(min_value=0, allow_null=True, required=False)
+    redemption_limit = serializers.IntegerField(min_value=1, allow_null=True, required=False)
+    credit_amount_cents = serializers.IntegerField(min_value=0, allow_null=True, required=False)
+    starts_at = serializers.DateTimeField(allow_null=True, required=False)
+    ends_at = serializers.DateTimeField(allow_null=True, required=False)
+    redemptions_count = serializers.SerializerMethodField()
+    remaining_quota = serializers.SerializerMethodField()
+    claim_action = serializers.SerializerMethodField()
+
     class Meta:
         model = Reward
-        fields = ['id','name','type','description','points_required','credit_amount_cents','redemption_limit','audience_segment','active']
-        read_only_fields = ['id']
+        fields = ['id', 'name', 'type', 'claim_action', 'description', 'points_required',
+                  'credit_amount_cents', 'redemption_limit', 'redemptions_count', 'remaining_quota',
+                  'audience_segment', 'starts_at', 'ends_at', 'active']
+        read_only_fields = ['id', 'redemptions_count', 'remaining_quota', 'claim_action']
+
+    def get_redemptions_count(self, obj):
+        return RewardRedemption.objects.filter(reward=obj).count()
+
+    def get_remaining_quota(self, obj):
+        if obj.redemption_limit is None:
+            return None
+        return max(0, obj.redemption_limit - self.get_redemptions_count(obj))
+
+    def get_claim_action(self, obj):
+        if obj.name == 'Cafe gratis con 10 sellos':
+            return 'stamp_redeem'
+        return 'discount_redeem' if obj.type in {'discount', 'product'} else None
+
+    def validate(self, attrs):
+        starts_at = attrs.get('starts_at', self.instance.starts_at if self.instance else None)
+        ends_at = attrs.get('ends_at', self.instance.ends_at if self.instance else None)
+        if starts_at and ends_at and ends_at <= starts_at:
+            raise serializers.ValidationError({'ends_at': 'La fecha de fin debe ser posterior a la fecha de inicio.'})
+        if not settings.LOYLOOP_V1_MISSIONS_ENABLED:
+            target_type = attrs.get('type', self.instance.type if self.instance else None)
+            if ('type' in attrs or self.instance is None) and target_type not in {'product', 'discount'}:
+                raise serializers.ValidationError({'type': 'Solo los tipos Producto gratis y Descuento están habilitados en MVP.'})
+        return attrs
 
 
 class MissionSerializer(StrictSerializer):
-    category = serializers.ChoiceField(choices=['frequency','referral','offpeak','minipay','review'])
-    audience_segment = serializers.ChoiceField(choices=['inactive','at_risk','active','vip'],required=False)
-    duration_type = serializers.ChoiceField(choices=['indefinite','one_hour','custom'],required=False)
-    goal = serializers.IntegerField(min_value=1,required=False)
-    reward_points = serializers.IntegerField(min_value=0,required=False)
+    category = serializers.ChoiceField(choices=['frequency', 'referral', 'offpeak', 'minipay', 'review'])
+    audience_segment = serializers.ChoiceField(choices=['inactive', 'at_risk', 'active', 'vip'], required=False)
+    duration_type = serializers.ChoiceField(choices=['indefinite', 'one_hour', 'custom'], required=False)
+    goal = serializers.IntegerField(min_value=1, required=False)
+    reward_points = serializers.IntegerField(min_value=0, required=False)
+
     class Meta:
         model = Mission
-        fields = ['id','name','category','description','goal','reward_points','audience_segment','duration_type','starts_at','ends_at','active']
+        fields = ['id', 'name', 'category', 'description', 'goal', 'reward_points', 'audience_segment', 'duration_type', 'starts_at', 'ends_at', 'active']
         read_only_fields = ['id']
 
 
 class CampaignSerializer(StrictSerializer):
-    type = serializers.ChoiceField(choices=['discount_redeem','points_boost'])
-    audience_segment = serializers.ChoiceField(choices=['inactive','at_risk','active','vip'],required=False)
-    duration_type = serializers.ChoiceField(choices=['indefinite','one_hour','custom'],required=False)
-    discount_percent = serializers.IntegerField(min_value=1,max_value=100,allow_null=True,required=False)
-    redemption_limit = serializers.IntegerField(min_value=1,allow_null=True,required=False)
-    reward_points = serializers.IntegerField(min_value=0,required=False)
-    status = serializers.ChoiceField(choices=['active','scheduled','ended'],required=False)
+    type = serializers.ChoiceField(choices=['discount_redeem', 'points_boost'])
+    audience_segment = serializers.ChoiceField(choices=['inactive', 'at_risk', 'active', 'vip'], required=False)
+    duration_type = serializers.ChoiceField(choices=['indefinite', 'one_hour', 'custom'], required=False)
+    discount_percent = serializers.IntegerField(min_value=1, max_value=100, allow_null=True, required=False)
+    redemption_limit = serializers.IntegerField(min_value=1, allow_null=True, required=False)
+    reward_points = serializers.IntegerField(min_value=0, required=False)
+    status = serializers.ChoiceField(choices=['active', 'scheduled', 'ended'], required=False)
+    redemptions_count = serializers.SerializerMethodField()
+    remaining_quota = serializers.SerializerMethodField()
+    claim_action = serializers.SerializerMethodField()
+
     class Meta:
         model = Campaign
-        fields = ['id','name','type','description','discount_percent','redemption_limit','reward_points','audience_segment','duration_type','starts_at','ends_at','status','active']
-        read_only_fields = ['id']
+        fields = ['id', 'name', 'type', 'claim_action', 'description', 'discount_percent',
+                  'redemption_limit', 'redemptions_count', 'remaining_quota', 'reward_points',
+                  'audience_segment', 'duration_type', 'starts_at', 'ends_at', 'status', 'active']
+        read_only_fields = ['id', 'redemptions_count', 'remaining_quota', 'claim_action']
+
+    def get_redemptions_count(self, obj):
+        return CampaignRedemption.objects.filter(campaign=obj).count()
+
+    def get_remaining_quota(self, obj):
+        if obj.redemption_limit is None:
+            return None
+        return max(0, obj.redemption_limit - self.get_redemptions_count(obj))
+
+    def get_claim_action(self, obj):
+        return obj.type
+
+    def validate(self, attrs):
+        starts_at = attrs.get('starts_at', self.instance.starts_at if self.instance else None)
+        ends_at = attrs.get('ends_at', self.instance.ends_at if self.instance else None)
+        if starts_at and ends_at and ends_at <= starts_at:
+            raise serializers.ValidationError({'ends_at': 'La fecha de fin debe ser posterior a la fecha de inicio.'})
+        target_type = attrs.get('type', self.instance.type if self.instance else None)
+        if target_type == 'discount_redeem':
+            disc = attrs.get('discount_percent', self.instance.discount_percent if self.instance else None)
+            if disc is None or disc < 1 or disc > 100:
+                raise serializers.ValidationError({'discount_percent': 'El descuento debe estar entre 1 y 100%.'})
+        elif target_type == 'points_boost':
+            pts = attrs.get('reward_points', self.instance.reward_points if self.instance else 0)
+            if pts is None or pts < 1:
+                raise serializers.ValidationError({'reward_points': 'La promoción de puntos debe entregar al menos 1 punto.'})
+        return attrs
 
 
-OFFERS = {'rewards':(Reward,RewardSerializer),'missions':(Mission,MissionSerializer),'campaigns':(Campaign,CampaignSerializer)}
+OFFERS = {'rewards': (Reward, RewardSerializer), 'missions': (Mission, MissionSerializer), 'campaigns': (Campaign, CampaignSerializer)}
+
+
+def _offer_fingerprint(collection, data):
+    return hashlib.sha256(json.dumps({'collection': collection, 'data': data}, sort_keys=True, separators=(',', ':'), ensure_ascii=True, default=str).encode('utf-8')).hexdigest()
+
+
+def _enforce_mvp_offer_payload(collection, data):
+    if settings.LOYLOOP_V1_MISSIONS_ENABLED or collection not in {'rewards', 'campaigns'}:
+        return
+    if isinstance(data, dict) and 'audience_segment' in data and data.get('audience_segment') not in (None, 'active'):
+        raise serializers.ValidationError({'audience_segment': 'La segmentación de audiencia estará disponible en V1.'})
+
+
+def _redemptions_count_for(collection, item):
+    if collection == 'rewards':
+        return RewardRedemption.objects.filter(reward=item).count()
+    if collection == 'campaigns':
+        return CampaignRedemption.objects.filter(campaign=item).count()
+    return 0
 
 
 class OffersView(AuthenticatedView):
@@ -148,45 +239,88 @@ class OffersView(AuthenticatedView):
         if collection not in OFFERS:
             from django.http import Http404
             raise Http404()
-        business = business_for(request.user,business_id,{'owner','manager'})
+        business = business_for(request.user, business_id, {'owner', 'manager'})
         return business, *OFFERS[collection]
 
     def get(self, request, business_id, collection, item_id=None):
-        business,model,serializer = self.context(request,business_id,collection)
-        rows = model.objects.filter(business=business).order_by('-created_at','id')
+        business, model, serializer = self.context(request, business_id, collection)
+        rows = model.objects.filter(business=business).order_by('-created_at', 'id')
         if item_id:
-            return Response(serializer(get_object_or_404(rows,pk=item_id)).data)
-        return Response(serializer(rows[:100],many=True).data)
+            return Response(serializer(get_object_or_404(rows, pk=item_id)).data)
+        return Response(serializer(rows[:100], many=True).data)
 
     def post(self, request, business_id, collection, item_id=None):
         if item_id:
             raise MethodNotAllowed('POST')
-        business,model,serializer = self.context(request,business_id,collection)
+        business, model, serializer = self.context(request, business_id, collection)
+        _enforce_mvp_offer_payload(collection, request.data)
         value = serializer(data=request.data)
         value.is_valid(raise_exception=True)
+        idem_key = (request.headers.get('Idempotency-Key') or '').strip() or None
+        if idem_key and len(idem_key) > 128:
+            raise serializers.ValidationError({'idempotency_key': 'La clave de idempotencia excede 128 caracteres.'})
+        fp = _offer_fingerprint(collection, value.validated_data) if idem_key else None
+        if idem_key and collection in {'rewards', 'campaigns'}:
+            with transaction.atomic():
+                Business.objects.select_for_update().get(pk=business.pk)
+                existing = model.objects.filter(business=business, idempotency_key=idem_key).first()
+                if existing:
+                    if existing.idempotency_fingerprint != fp:
+                        raise Conflict('La clave de idempotencia ya fue utilizada con otros datos.')
+                    return Response(serializer(existing).data, status=200)
+                item = value.save(business=business, idempotency_key=idem_key, idempotency_fingerprint=fp)
+                transaction.on_commit(lambda: record_event(event='business_action', outcome='success', actor_id=request.user.id, tenant_id=business.id))
+            return Response(serializer(item).data, status=201)
         with transaction.atomic():
             item = value.save(business=business)
-            transaction.on_commit(lambda: record_event(event='business_action',outcome='success',actor_id=request.user.id,tenant_id=business.id))
-        return Response(serializer(item).data,status=201)
+            transaction.on_commit(lambda: record_event(event='business_action', outcome='success', actor_id=request.user.id, tenant_id=business.id))
+        return Response(serializer(item).data, status=201)
 
     def patch(self, request, business_id, collection, item_id=None):
         if not item_id:
             raise MethodNotAllowed('PATCH')
-        business,model,serializer = self.context(request,business_id,collection)
+        business, model, serializer = self.context(request, business_id, collection)
+        _enforce_mvp_offer_payload(collection, request.data)
         with transaction.atomic():
-            item = get_object_or_404(model.objects.select_for_update(),pk=item_id,business=business)
-            value = serializer(item,data=request.data,partial=True)
+            item = get_object_or_404(model.objects.select_for_update(), pk=item_id, business=business)
+            value = serializer(item, data=request.data, partial=True)
             value.is_valid(raise_exception=True)
+            if 'redemption_limit' in value.validated_data and value.validated_data['redemption_limit'] is not None:
+                used = _redemptions_count_for(collection, item)
+                if value.validated_data['redemption_limit'] < used:
+                    raise serializers.ValidationError({'redemption_limit': f'El cupo no puede ser menor a las redenciones confirmadas ({used}).'})
             value.save()
-            transaction.on_commit(lambda: record_event(event='business_action',outcome='success',actor_id=request.user.id,tenant_id=business.id))
-        return Response(value.data)
+            transaction.on_commit(lambda: record_event(event='business_action', outcome='success', actor_id=request.user.id, tenant_id=business.id))
+        return Response(serializer(item).data)
 
     def delete(self, request, business_id, collection, item_id=None):
         if not item_id:
             raise MethodNotAllowed('DELETE')
-        business,model,serializer = self.context(request,business_id,collection)
+        business, model, serializer = self.context(request, business_id, collection)
         with transaction.atomic():
-            item = get_object_or_404(model.objects.select_for_update(),pk=item_id,business=business)
+            item = get_object_or_404(model.objects.select_for_update(), pk=item_id, business=business)
+            if _redemptions_count_for(collection, item) > 0:
+                raise Conflict('Este beneficio ya registra redenciones históricas; páusalo en lugar de eliminarlo.')
             item.delete()
-            transaction.on_commit(lambda: record_event(event='business_action',outcome='success',actor_id=request.user.id,tenant_id=business.id))
+            transaction.on_commit(lambda: record_event(event='business_action', outcome='success', actor_id=request.user.id, tenant_id=business.id))
         return Response(status=204)
+
+
+class OfferEligibilityPreviewView(AuthenticatedView):
+    def post(self, request, business_id):
+        business = business_for(request.user, business_id, {'owner', 'manager'})
+        if not isinstance(request.data, dict):
+            raise serializers.ValidationError({'non_field_errors': ['Formato no valido.']})
+        allowed = {'kind', 'offerId', 'draft', 'membershipId', 'simulatedPoints', 'simulatedStamps'}
+        if set(request.data) - allowed:
+            raise serializers.ValidationError({'non_field_errors': ['Campos no admitidos en vista previa.']})
+        data = evaluate_offer_preview(
+            business=business,
+            kind=request.data.get('kind'),
+            offer_id=request.data.get('offerId'),
+            draft=request.data.get('draft'),
+            membership_id=request.data.get('membershipId'),
+            simulated_points=request.data.get('simulatedPoints'),
+            simulated_stamps=request.data.get('simulatedStamps'),
+        )
+        return Response(data, status=200)

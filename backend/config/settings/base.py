@@ -94,6 +94,7 @@ USE_TZ = True
 TIME_ZONE = "America/Bogota"
 DEFAULT_AUTO_FIELD = "django.db.models.BigAutoField"
 BUSINESS_API_ENABLED = env_bool("DJANGO_BUSINESS_API_ENABLED", False)
+LOYLOOP_V1_MISSIONS_ENABLED = env_bool("LOYLOOP_V1_MISSIONS_ENABLED", False)
 
 # The audit logger accepts JSON events from config.audit only; generic Django
 # error logs keep their existing handling and are not treated as audit events.

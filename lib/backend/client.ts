@@ -15,10 +15,15 @@ export async function syncBackendSession(accessToken: string | null, options?: S
   if (!response.ok) throw new Error('No pudimos verificar tu sesion. Inicia sesion nuevamente.');
 }
 
-export async function backendClient<T>(path:string, method='GET', body?:unknown):Promise<T> {
+export async function backendClient<T>(
+  path:string,
+  method='GET',
+  body?:unknown,
+  extraHeaders?: Record<string, string>,
+):Promise<T> {
   if (!/^\/[a-zA-Z0-9_/-]+\/$/.test(path)) throw new Error('Ruta no valida.');
   const response=await fetch('/api/backend'+path,{
-    method,headers:{'Content-Type':'application/json'},cache:'no-store',
+    method,headers:{'Content-Type':'application/json', ...(extraHeaders ?? {})},cache:'no-store',
     ...(body===undefined ? {} : {body:JSON.stringify(body)}),
   });
   if (!response.ok) throw new Error(response.status===401 ? 'Inicia sesion nuevamente.' : 'No pudimos completar la accion. Revisa tus permisos o los datos.');

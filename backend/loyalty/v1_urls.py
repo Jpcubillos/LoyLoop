@@ -6,7 +6,7 @@ from .v1_api import (MyProfileView, BusinessCatalogView, BusinessLocationsView,
     MyStampCardsView, MerchantStampCardsView, IdentityIssueView,
     IdentityVerifyView, PlanCatalogView, BusinessPlanView, PlatformOverviewView,
     BusinessAwardRulesView, ReverseActivityView)
-from .api import SessionView, CustomerIdentityView, OffersView
+from .api import SessionView, CustomerIdentityView, OffersView, OfferEligibilityPreviewView
 from .customer_api import MembershipView, V1ClaimsView, ValidateClaimView, PreviewClaimView
 from .admin_api import PublicLeadView, LeadsView, SegmentationView, StaffView
 from .profile_api import AccountDeletionCheckView, AccountView
@@ -43,6 +43,7 @@ urlpatterns=[
     path('businesses/<uuid:business_id>/security/',BusinessSecurityView.as_view()),
     path('businesses/<uuid:business_id>/staff/',StaffView.as_view()),
     path('businesses/<uuid:business_id>/staff/<uuid:item_id>/',StaffView.as_view()),
+    path('businesses/<uuid:business_id>/offers/preview/',OfferEligibilityPreviewView.as_view()),
     path('businesses/<uuid:business_id>/<str:collection>/',OffersView.as_view()),
     path('businesses/<uuid:business_id>/<str:collection>/<uuid:item_id>/',OffersView.as_view()),
     path('memberships/<uuid:business_id>/',MembershipView.as_view()),

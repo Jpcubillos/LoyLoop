@@ -491,3 +491,43 @@ test('LL-129: discovery exposes available_categories and commerce profile preser
   assert.equal(profile.business.sedes[0].mapsUrl, 'https://www.google.com/maps/search/?api=1&query=4.65,-74.05');
   assert.equal(profile.business.sedes[0].openingHours.mon.ranges[0].open, '08:00');
 });
+
+test('LL-126: BFF proxy forwards Idempotency-Key safely and customer benefits prefer typed claim_action', async () => {
+  const { state, load } = fixture();
+  state.token = 'owner-session';
+  const backendProxy = load('app/api/backend/[...path]/route.ts');
+
+  const req = new Request('https://admin.example/api/backend/businesses/11111111-1111-4111-8111-111111111111/rewards/', {
+    method: 'POST',
+    headers: {
+      Origin: 'https://admin.example',
+      'Idempotency-Key': 'rw-idem-test-001',
+    },
+    body: JSON.stringify({ name: 'Café gratis', type: 'product' }),
+  });
+  await backendProxy.POST(req, { params: Promise.resolve({ path: ['businesses', '11111111-1111-4111-8111-111111111111', 'rewards'] }) });
+  const call = state.calls.at(-1);
+  assert.equal(call.options.headers['Idempotency-Key'], 'rw-idem-test-001');
+
+  state.token = 'customer-session';
+  const customerApi = load('lib/data/customer.ts');
+  state.result = {
+    catalog: [],
+    memberships: [{ business_id: 'b-1', points_balance: 300 }],
+    rewards: [{
+      id: 'rw-1',
+      business_id: 'b-1',
+      business_name: 'Café',
+      business_slug: 'cafe',
+      name: 'Café de cortesía',
+      type: 'product',
+      claim_action: 'discount_redeem',
+      eligible: true,
+      remaining_quota: 4,
+    }],
+    campaigns: [],
+  };
+  const benefits = await customerApi.getCustomerBenefits();
+  assert.equal(benefits.items[0].actionType, 'discount_redeem');
+  assert.equal(benefits.items[0].remainingQuota, 4);
+});

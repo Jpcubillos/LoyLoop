@@ -435,8 +435,10 @@ export async function getBusinessDetail(slug: string): Promise<BusinessDetail> {
     const end = endsAt ? Date.parse(endsAt) : Number.POSITIVE_INFINITY;
     return start <= now && end > now;
   };
-  const rewardOffers: Offer[] = (rewards.data ?? []).map((r) => {
-    const stampReward = r.name === "Cafe gratis con 10 sellos";
+  const rewardOffers: Offer[] = (rewards.data ?? [])
+    .filter((r) => isCurrent(r.starts_at, r.ends_at))
+    .map((r) => {
+    const stampReward = r.claim_action === "stamp_redeem" || r.name === "Cafe gratis con 10 sellos";
     const requiredStamps = stampReward
       ? (stamps.data?.required_stamps ?? 10)
       : 0;
@@ -451,13 +453,17 @@ export async function getBusinessDetail(slug: string): Promise<BusinessDetail> {
           : ("benefit" as const),
       requiredPoints: r.points_required ?? 0,
       requiredStamps,
+      startsAt: r.starts_at || undefined,
+      endsAt: r.ends_at || undefined,
       remainingCapacity: r.remaining_quota,
     };
-    const action: ClaimAction | undefined = stampReward
-      ? "stamp_redeem"
-      : r.type === "discount" || r.type === "product"
-        ? "discount_redeem"
-        : undefined;
+    const action: ClaimAction | undefined = r.claim_action
+      ? r.claim_action
+      : stampReward
+        ? "stamp_redeem"
+        : r.type === "discount" || r.type === "product"
+          ? "discount_redeem"
+          : undefined;
     const audienceEligible = matchesAudience(r.audience_segment);
     const available =
       business.isMember &&
@@ -546,7 +552,7 @@ export async function getBusinessDetail(slug: string): Promise<BusinessDetail> {
           title: c.name,
           description: c.description || "",
           available,
-          action: available ? c.type : undefined,
+          action: available ? (c.claim_action ?? c.type) : undefined,
           eligibleForAudience: audienceEligible,
           meta,
           payload: {

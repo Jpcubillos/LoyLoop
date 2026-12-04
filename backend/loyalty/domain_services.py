@@ -90,15 +90,156 @@ def eligible_reward(business, customer, reward_id, points, *, lock=True):
     queryset = Reward.objects.select_for_update() if lock else Reward.objects.all()
     reward = get_object_or_404(queryset,
         pk=reward_id, business=business)
+    now = timezone.now()
     # points_required is only a minimum eligibility threshold, NOT a price.
     if (not reward.active or reward.type not in {'product', 'discount'}
             or reward.name == 'Cafe gratis con 10 sellos'
+            or (reward.starts_at and reward.starts_at > now)
+            or (reward.ends_at and reward.ends_at <= now)
             or reward.audience_segment and reward.audience_segment != segment(business, customer)
             or points < (reward.points_required or 0)
             or reward.redemption_limit is not None and
                 RewardRedemption.objects.filter(reward=reward).count() >= reward.redemption_limit):
         invalid('Este beneficio no esta disponible para tu cuenta.')
     return reward
+
+
+def evaluate_offer_preview(*, business, kind, offer_id=None, draft=None, membership_id=None, simulated_points=None, simulated_stamps=None):
+    """Read-only server eligibility preview aligned with claim confirmation rules; zero mutations."""
+    from django.utils.dateparse import parse_datetime
+    now = timezone.now()
+    draft = draft or {}
+    member = None
+    if membership_id:
+        try:
+            membership_uuid = UUID(str(membership_id))
+        except (ValueError, TypeError):
+            invalid('La membresia seleccionada no es valida.')
+        member = get_object_or_404(BusinessMembership.objects.select_related('customer'), pk=membership_uuid, business=business)
+        points = member.points_balance
+        card = StampCard.objects.filter(business=business, customer=member.customer, reward_name='Cafe gratis con 10 sellos').first()
+        stamps = card.current_stamps if card else 0
+        user_segment = segment(business, member.customer)
+    else:
+        points = int(simulated_points) if simulated_points is not None else 0
+        stamps = int(simulated_stamps) if simulated_stamps is not None else 0
+        if points < 0 or stamps < 0:
+            invalid('Los valores de simulacion deben ser mayores o iguales a 0.')
+        user_segment = 'active'
+
+    def _parse_dt(val):
+        if not val:
+            return None
+        if hasattr(val, 'tzinfo'):
+            return val
+        dt = parse_datetime(str(val))
+        if dt is None:
+            invalid('Formato de fecha no valido.')
+        if timezone.is_naive(dt):
+            dt = timezone.make_aware(dt, timezone.get_current_timezone())
+        return dt
+
+    reasons = []
+    if kind == 'reward':
+        persisted = get_object_or_404(Reward, pk=UUID(str(offer_id)), business=business) if offer_id else None
+        active = bool(draft['active']) if 'active' in draft else (persisted.active if persisted else True)
+        offer_type = str(draft.get('type') or (persisted.type if persisted else 'product'))
+        name = str(draft.get('name') or (persisted.name if persisted else '')).strip()
+        points_required = draft['points_required'] if 'points_required' in draft else (persisted.points_required if persisted else 0)
+        points_required = int(points_required or 0)
+        redemption_limit = draft['redemption_limit'] if 'redemption_limit' in draft else (persisted.redemption_limit if persisted else None)
+        starts_at = _parse_dt(draft.get('starts_at')) if 'starts_at' in draft else (persisted.starts_at if persisted else None)
+        ends_at = _parse_dt(draft.get('ends_at')) if 'ends_at' in draft else (persisted.ends_at if persisted else None)
+        redemptions_count = RewardRedemption.objects.filter(reward=persisted).count() if persisted else 0
+        remaining_quota = max(0, int(redemption_limit) - redemptions_count) if redemption_limit is not None else None
+
+        if starts_at and ends_at and ends_at <= starts_at:
+            invalid('La fecha de fin debe ser posterior a la fecha de inicio.')
+        if redemption_limit is not None and (int(redemption_limit) < 1 or int(redemption_limit) < redemptions_count):
+            invalid('El cupo maximo no puede ser menor a las redenciones ya confirmadas.')
+
+        is_stamp_reward = name == 'Cafe gratis con 10 sellos'
+        claim_action = 'stamp_redeem' if is_stamp_reward else ('discount_redeem' if offer_type in {'product', 'discount'} else None)
+        if not active:
+            reasons.append('El beneficio esta pausado.')
+        if not is_stamp_reward and offer_type not in {'product', 'discount'}:
+            reasons.append('Tipo de beneficio no habilitado para canje directo en MVP.')
+        if starts_at and starts_at > now:
+            reasons.append('Aun no inicia su ventana de vigencia.')
+        if ends_at and ends_at <= now:
+            reasons.append('La ventana de vigencia ya expiro.')
+        if points < points_required:
+            reasons.append(f'Requiere {points_required} puntos acumulados (actual: {points}).')
+        if redemption_limit is not None and redemptions_count >= int(redemption_limit):
+            reasons.append('El cupo maximo de redenciones esta agotado.')
+        if persisted and persisted.audience_segment and member and persisted.audience_segment != user_segment:
+            reasons.append('Segmento de cliente no elegible.')
+
+        return {
+            'previewOnly': True,
+            'kind': 'reward',
+            'eligible': len(reasons) == 0,
+            'reasons': reasons,
+            'remainingQuota': remaining_quota,
+            'redemptionsCount': redemptions_count,
+            'pointsRequired': points_required,
+            'pointsDebited': 0,
+            'claimAction': claim_action,
+            'validWindow': {
+                'startsAt': starts_at.isoformat() if starts_at else None,
+                'endsAt': ends_at.isoformat() if ends_at else None,
+            },
+        }
+
+    if kind == 'campaign':
+        persisted = get_object_or_404(Campaign, pk=UUID(str(offer_id)), business=business) if offer_id else None
+        active = bool(draft['active']) if 'active' in draft else (persisted.active if persisted else True)
+        status = str(draft.get('status') or (persisted.status if persisted else 'active'))
+        offer_type = str(draft.get('type') or (persisted.type if persisted else 'discount_redeem'))
+        redemption_limit = draft['redemption_limit'] if 'redemption_limit' in draft else (persisted.redemption_limit if persisted else None)
+        starts_at = _parse_dt(draft.get('starts_at')) if 'starts_at' in draft else (persisted.starts_at if persisted else None)
+        ends_at = _parse_dt(draft.get('ends_at')) if 'ends_at' in draft else (persisted.ends_at if persisted else None)
+        redemptions_count = CampaignRedemption.objects.filter(campaign=persisted).count() if persisted else 0
+        remaining_quota = max(0, int(redemption_limit) - redemptions_count) if redemption_limit is not None else None
+
+        if starts_at and ends_at and ends_at <= starts_at:
+            invalid('La fecha de fin debe ser posterior a la fecha de inicio.')
+        if redemption_limit is not None and (int(redemption_limit) < 1 or int(redemption_limit) < redemptions_count):
+            invalid('El cupo maximo no puede ser menor a las redenciones ya confirmadas.')
+
+        already_redeemed = bool(persisted and member and CampaignRedemption.objects.filter(campaign=persisted, customer=member.customer).exists())
+        if not active or status not in {'active', 'scheduled'}:
+            reasons.append('La campana esta pausada o finalizada.')
+        if status == 'scheduled' and not starts_at:
+            reasons.append('Una campana programada requiere fecha de inicio.')
+        if starts_at and starts_at > now:
+            reasons.append('La campana aun no ha iniciado.')
+        if ends_at and ends_at <= now:
+            reasons.append('La campana ya expiro.')
+        if redemption_limit is not None and redemptions_count >= int(redemption_limit):
+            reasons.append('Cupo maximo de redenciones agotado.')
+        if already_redeemed:
+            reasons.append('El cliente ya redimio esta promocion.')
+        if persisted and member and persisted.audience_segment != user_segment:
+            reasons.append('Segmento de cliente no elegible.')
+
+        return {
+            'previewOnly': True,
+            'kind': 'campaign',
+            'eligible': len(reasons) == 0,
+            'reasons': reasons,
+            'remainingQuota': remaining_quota,
+            'redemptionsCount': redemptions_count,
+            'pointsRequired': 0,
+            'pointsDebited': 0,
+            'claimAction': offer_type,
+            'validWindow': {
+                'startsAt': starts_at.isoformat() if starts_at else None,
+                'endsAt': ends_at.isoformat() if ends_at else None,
+            },
+        }
+
+    invalid('Tipo de beneficio no valido para vista previa.')
 
 
 def stamp_card(business, customer, create=False, *, lock=True, allow_missing=False):

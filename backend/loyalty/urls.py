@@ -2,7 +2,7 @@ from .v1_api import (BusinessCatalogView, BusinessLocationsView, BusinessPreview
     BusinessLogoUploadView, BusinessAwardRulesView, ReverseActivityView)
 from .discovery_api import DiscoveryView
 from django.urls import path
-from .api import SessionView, CustomerIdentityView, OffersView
+from .api import SessionView, CustomerIdentityView, OffersView, OfferEligibilityPreviewView
 
 from .customer_api import MembershipView, ClaimsView, ValidateClaimView, PreviewClaimView
 
@@ -40,6 +40,7 @@ urlpatterns = [
     path('session/revoke/',SessionRevokeView.as_view()),
     path('auth/guard/',PublicAuthGuardView.as_view()),
     path('customer-identity/',CustomerIdentityView.as_view()),
+    path('businesses/<uuid:business_id>/offers/preview/',OfferEligibilityPreviewView.as_view()),
     path('businesses/<uuid:business_id>/<str:collection>/',OffersView.as_view()),
     path('businesses/<uuid:business_id>/<str:collection>/<uuid:item_id>/',OffersView.as_view()),
 ]

@@ -103,3 +103,20 @@ test("quota exhaustion and independent stamps are strictly enforced without alte
   // Points remain untouched
   assert.equal(member.points, 300);
 });
+
+test("LL-126: reward validity window blocks expired and scheduled offers without deducting points", () => {
+  const member = { isMember: true, points: 500, stamps: 10 };
+  assert.equal(
+    rules.canClaimOffer({ kind: "reward", requiredPoints: 100, endsAt: "2020-01-01T00:00:00Z" }, member),
+    false,
+  );
+  assert.equal(
+    rules.canClaimOffer({ kind: "reward", requiredPoints: 100, startsAt: "2099-01-01T00:00:00Z" }, member),
+    false,
+  );
+  assert.equal(
+    rules.canClaimOffer({ kind: "reward", requiredPoints: 100, endsAt: "2099-01-01T00:00:00Z", remainingCapacity: 2 }, member),
+    true,
+  );
+  assert.equal(member.points, 500);
+});

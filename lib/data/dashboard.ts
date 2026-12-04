@@ -10,15 +10,22 @@ const db = supabase as any;
 
 export type DashboardReward = {
   id: string;
+  businessId?: string;
   name: string;
   type: string;
   typeValue: string;
+  claimAction?: string | null;
   description: string;
   requirement: string;
   audience: string;
   audienceSegment: string;
   pointsRequired: number;
   creditAmountCents: number;
+  redemptionLimit?: number | null;
+  redemptionsCount?: number;
+  remainingQuota?: number | null;
+  startsAtInput?: string;
+  endsAtInput?: string;
   redeemed: number;
   active: boolean;
 };
@@ -44,9 +51,11 @@ export type DashboardMission = {
 
 export type DashboardCampaign = {
   id: string;
+  businessId?: string;
   name: string;
   type: string;
   typeValue: string;
+  claimAction?: string | null;
   description: string;
   audience: string;
   audienceSegment: string;
@@ -56,7 +65,12 @@ export type DashboardCampaign = {
   endsAtInput: string;
   discountPercent: number;
   rewardPoints: number;
+  redemptionLimit?: number | null;
+  redemptionsCount?: number;
+  remainingQuota?: number | null;
   status: string;
+  statusValue?: string;
+  active?: boolean;
   tone: "green" | "blue" | "slate";
   reach: string;
   redemptions: string;
@@ -258,6 +272,32 @@ async function getCafeCentralForOffers() {
 }
 
 export async function getDashboardRewards(): Promise<DashboardReward[]> {
+  if (usesDjango) {
+    const business = await backendBusiness();
+    const data = await backendRequest<any[]>(`/businesses/${business.id}/rewards/`, "GET");
+    return (data ?? []).map((reward: any) => ({
+      id: reward.id,
+      businessId: business.id,
+      name: reward.name,
+      type: reward.type === "product" ? "Producto gratis" : reward.type === "discount" ? "Descuento" : reward.type === "credit" ? "Credito" : "Puntos",
+      typeValue: reward.type,
+      claimAction: reward.claim_action ?? null,
+      description: reward.description ?? "Beneficio disponible en este comercio.",
+      requirement: reward.points_required ? `${reward.points_required} puntos acumulados (no se gastan)` : reward.description ?? "Disponible para miembros",
+      audience: getSegmentLabel(reward.audience_segment),
+      audienceSegment: reward.audience_segment ?? "active",
+      pointsRequired: reward.points_required ?? 0,
+      creditAmountCents: reward.credit_amount_cents ?? 0,
+      redemptionLimit: reward.redemption_limit ?? null,
+      redemptionsCount: reward.redemptions_count ?? 0,
+      remainingQuota: reward.remaining_quota ?? null,
+      startsAtInput: toDateTimeInput(reward.starts_at),
+      endsAtInput: toDateTimeInput(reward.ends_at),
+      redeemed: reward.redemptions_count ?? 0,
+      active: Boolean(reward.active),
+    }));
+  }
+
   const business = await getCafeCentralForOffers();
   if (!business) return [];
 
@@ -272,6 +312,7 @@ export async function getDashboardRewards(): Promise<DashboardReward[]> {
 
   return data.map((reward: any) => ({
     id: reward.id,
+    businessId: business.id,
     name: reward.name,
     type: reward.type === "product" ? "Producto gratis" : reward.type === "discount" ? "Descuento" : reward.type === "credit" ? "Credito" : "Puntos",
     typeValue: reward.type,
@@ -281,6 +322,11 @@ export async function getDashboardRewards(): Promise<DashboardReward[]> {
     audienceSegment: reward.audience_segment ?? "active",
     pointsRequired: reward.points_required ?? 0,
     creditAmountCents: reward.credit_amount_cents ?? 0,
+    redemptionLimit: reward.redemption_limit ?? null,
+    redemptionsCount: 0,
+    remainingQuota: reward.redemption_limit ?? null,
+    startsAtInput: toDateTimeInput(reward.starts_at),
+    endsAtInput: toDateTimeInput(reward.ends_at),
     redeemed: 0,
     active: reward.active
   }));
@@ -320,6 +366,42 @@ export async function getDashboardMissions(): Promise<DashboardMission[]> {
 }
 
 export async function getDashboardCampaigns(): Promise<DashboardCampaign[]> {
+  if (usesDjango) {
+    const business = await backendBusiness();
+    const data = await backendRequest<any[]>(`/businesses/${business.id}/campaigns/`, "GET");
+    return (data ?? []).map((campaign: any) => {
+      const redemptionCount = campaign.redemptions_count ?? 0;
+      const isPoints = campaign.type === "points_boost";
+      const isActive = Boolean(campaign.active);
+      return {
+        id: campaign.id,
+        businessId: business.id,
+        name: campaign.name,
+        type: isPoints ? "Puntos" : "Descuento",
+        typeValue: campaign.type,
+        claimAction: campaign.claim_action ?? campaign.type,
+        description: campaign.description ?? "Campana comercial",
+        audience: getSegmentLabel(campaign.audience_segment),
+        audienceSegment: campaign.audience_segment ?? "active",
+        schedule: getScheduleLabel(campaign.duration_type, campaign.starts_at, campaign.ends_at),
+        durationType: campaign.duration_type ?? "indefinite",
+        startsAtInput: toDateTimeInput(campaign.starts_at),
+        endsAtInput: toDateTimeInput(campaign.ends_at),
+        discountPercent: campaign.discount_percent ?? 0,
+        rewardPoints: campaign.reward_points ?? 0,
+        redemptionLimit: campaign.redemption_limit ?? null,
+        redemptionsCount: redemptionCount,
+        remainingQuota: campaign.remaining_quota ?? null,
+        status: !isActive ? "Pausada" : campaign.status === "active" ? "Activa" : campaign.status === "scheduled" ? "Programada" : "Finalizada",
+        statusValue: campaign.status ?? "active",
+        active: isActive,
+        tone: !isActive ? "slate" : campaign.status === "active" ? "green" : campaign.status === "scheduled" ? "blue" : "slate",
+        reach: "-",
+        redemptions: String(redemptionCount),
+      };
+    });
+  }
+
   const business = await getCafeCentralForOffers();
   if (!business) return [];
 
@@ -345,6 +427,7 @@ export async function getDashboardCampaigns(): Promise<DashboardCampaign[]> {
 
     return {
       id: campaign.id,
+      businessId: business.id,
       name: campaign.name,
       type: isPoints ? "Puntos" : "Descuento",
       typeValue: campaign.type,
@@ -357,7 +440,12 @@ export async function getDashboardCampaigns(): Promise<DashboardCampaign[]> {
       endsAtInput: toDateTimeInput(campaign.ends_at),
       discountPercent: campaign.discount_percent ?? 0,
       rewardPoints: campaign.reward_points ?? 0,
+      redemptionLimit: campaign.redemption_limit ?? null,
+      redemptionsCount: redemptionCount,
+      remainingQuota: campaign.redemption_limit != null ? Math.max(0, campaign.redemption_limit - redemptionCount) : null,
       status: campaign.status === "active" ? "Activa" : campaign.status === "scheduled" ? "Programada" : "Finalizada",
+      statusValue: campaign.status ?? "active",
+      active: Boolean(campaign.active ?? true),
       tone: campaign.status === "active" ? "green" : campaign.status === "scheduled" ? "blue" : "slate",
       reach: "Demo",
       redemptions: String(redemptionCount)

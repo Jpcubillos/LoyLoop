@@ -69,9 +69,11 @@ export default function RecompensasClientePage() {
           businessName: r.business_name || "Comercio",
           businessSlug: r.business_slug || "cafe-central",
           condition: r.condition || (r.points_required ? `Requiere ${r.points_required} pts acumulados (no se descuentan)` : "Para miembros"),
+          startsAt: r.starts_at,
+          endsAt: r.ends_at,
           remainingQuota: r.remaining_quota,
           eligible: Boolean(r.eligible),
-          actionType: r.name === "Cafe gratis con 10 sellos" ? "stamp_redeem" : "discount_redeem",
+          actionType: r.claim_action || (r.name === "Cafe gratis con 10 sellos" ? "stamp_redeem" : "discount_redeem"),
           payload: { rewardId: r.id, name: r.name },
         });
       }
@@ -91,7 +93,7 @@ export default function RecompensasClientePage() {
           endsAt: c.ends_at,
           remainingQuota: c.remaining_quota,
           eligible: Boolean(c.eligible),
-          actionType: c.type === "points_boost" ? "points_boost" : "discount_redeem",
+          actionType: c.claim_action || (c.type === "points_boost" ? "points_boost" : "discount_redeem"),
           payload: { campaignId: c.id, name: c.name },
         });
       }

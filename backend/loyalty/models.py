@@ -2,7 +2,7 @@
 import uuid
 from django.db import models
 from django.contrib.postgres.functions import RandomUUID, TransactionNow
-from django.db.models import Q
+from django.db.models import F, Q
 from django.db.models.functions import Lower, Trim
 from django.utils import timezone as dj_timezone
 
@@ -166,6 +166,10 @@ class Reward(models.Model):
     redemption_limit = models.PositiveIntegerField(null=True, blank=True)
     credit_amount_cents = models.IntegerField(null=True, blank=True)
     audience_segment = models.TextField(default='active', db_default='active')
+    starts_at = models.DateTimeField(null=True, blank=True)
+    ends_at = models.DateTimeField(null=True, blank=True)
+    idempotency_key = models.CharField(max_length=128, null=True, blank=True)
+    idempotency_fingerprint = models.CharField(max_length=64, null=True, blank=True)
     active = models.BooleanField(default=True, db_default=True)
     created_at = models.DateTimeField(default=dj_timezone.now, db_default=TransactionNow())
     class Meta:
@@ -175,6 +179,9 @@ class Reward(models.Model):
             models.CheckConstraint(condition=(Q(points_required__isnull=True) | Q(points_required__gte=0)), name='rewards_points_required_check'),
             models.CheckConstraint(condition=(Q(credit_amount_cents__isnull=True) | Q(credit_amount_cents__gte=0)), name='rewards_credit_amount_cents_check'),
             models.CheckConstraint(condition=Q(audience_segment__in=['inactive', 'at_risk', 'active', 'vip']), name='rewards_audience_segment_check'),
+            models.CheckConstraint(condition=(Q(starts_at__isnull=True) | Q(ends_at__isnull=True) | Q(ends_at__gt=F('starts_at'))), name='rewards_valid_window_ck'),
+            models.CheckConstraint(condition=(Q(redemption_limit__isnull=True) | Q(redemption_limit__gte=1)), name='rewards_redemption_limit_ck'),
+            models.UniqueConstraint(fields=['business', 'idempotency_key'], condition=Q(idempotency_key__isnull=False), name='rewards_biz_idem_uk'),
         ]
         indexes = [
             models.Index(fields=['business'], name='rewards_business_idx'),
@@ -221,6 +228,8 @@ class Campaign(models.Model):
     status = models.TextField(default='active', db_default='active')
     starts_at = models.DateTimeField(null=True, blank=True)
     ends_at = models.DateTimeField(null=True, blank=True)
+    idempotency_key = models.CharField(max_length=128, null=True, blank=True)
+    idempotency_fingerprint = models.CharField(max_length=64, null=True, blank=True)
     active = models.BooleanField(default=True, db_default=True)
     created_at = models.DateTimeField(default=dj_timezone.now, db_default=TransactionNow())
     class Meta:
@@ -232,6 +241,9 @@ class Campaign(models.Model):
             models.CheckConstraint(condition=Q(audience_segment__in=['inactive', 'at_risk', 'active', 'vip']), name='campaigns_audience_segment_check'),
             models.CheckConstraint(condition=Q(duration_type__in=['indefinite', 'one_hour', 'custom']), name='campaigns_duration_type_check'),
             models.CheckConstraint(condition=Q(status__in=['active', 'scheduled', 'ended']), name='campaigns_status_check'),
+            models.CheckConstraint(condition=(Q(starts_at__isnull=True) | Q(ends_at__isnull=True) | Q(ends_at__gt=F('starts_at'))), name='campaigns_valid_window_ck'),
+            models.CheckConstraint(condition=(Q(redemption_limit__isnull=True) | Q(redemption_limit__gte=1)), name='campaigns_redemption_limit_ck'),
+            models.UniqueConstraint(fields=['business', 'idempotency_key'], condition=Q(idempotency_key__isnull=False), name='campaigns_biz_idem_uk'),
         ]
         indexes = [
             models.Index(fields=['business'], name='campaigns_business_idx'),

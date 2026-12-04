@@ -61,7 +61,10 @@ class DiscoveryView(APIView):
                 }
 
             rewards_list = []
-            for r in Reward.objects.filter(business=business, active=True).order_by('-created_at'):
+            for r in Reward.objects.filter(business=business, active=True).filter(
+                Q(starts_at__isnull=True) | Q(starts_at__lte=now),
+                Q(ends_at__isnull=True) | Q(ends_at__gt=now),
+            ).order_by('-created_at'):
                 redemptions_count = RewardRedemption.objects.filter(reward=r).count()
                 remaining_quota = max(0, r.redemption_limit - redemptions_count) if r.redemption_limit is not None else None
                 quota_available = (r.redemption_limit is None or redemptions_count < r.redemption_limit)
@@ -69,6 +72,7 @@ class DiscoveryView(APIView):
                 points_eligible = (member_points >= points_req) if member else False
                 segment_eligible = (not r.audience_segment or r.audience_segment == user_segment) if (customer and member) else False
                 is_stamp_reward = r.name == 'Cafe gratis con 10 sellos'
+                claim_action = 'stamp_redeem' if is_stamp_reward else ('discount_redeem' if r.type in {'discount', 'product'} else None)
                 eligible = bool(member and segment_eligible and points_eligible and quota_available and (
                     stamps_data and stamps_data['eligible'] if is_stamp_reward else r.type in {'discount', 'product'}
                 ))
@@ -78,6 +82,7 @@ class DiscoveryView(APIView):
                     'business_id': str(r.business_id),
                     'name': r.name,
                     'type': r.type,
+                    'claim_action': claim_action,
                     'description': r.description,
                     'points_required': r.points_required,
                     'redemption_limit': r.redemption_limit,
@@ -85,6 +90,8 @@ class DiscoveryView(APIView):
                     'remaining_quota': remaining_quota,
                     'credit_amount_cents': r.credit_amount_cents,
                     'audience_segment': r.audience_segment,
+                    'starts_at': r.starts_at.isoformat() if r.starts_at else None,
+                    'ends_at': r.ends_at.isoformat() if r.ends_at else None,
                     'active': r.active,
                     'eligible': eligible,
                     'condition': condition,
@@ -108,6 +115,7 @@ class DiscoveryView(APIView):
                     'business_id': str(c.business_id),
                     'name': c.name,
                     'type': c.type,
+                    'claim_action': c.type,
                     'description': c.description,
                     'discount_percent': c.discount_percent,
                     'reward_points': c.reward_points,
@@ -301,7 +309,10 @@ class DiscoveryView(APIView):
             return segments[business.id]
 
         rewards_list = []
-        for r in Reward.objects.filter(active=True, business_id__in=list(biz_map.keys())).order_by('-created_at'):
+        for r in Reward.objects.filter(active=True, business_id__in=list(biz_map.keys())).filter(
+                Q(starts_at__isnull=True) | Q(starts_at__lte=now),
+                Q(ends_at__isnull=True) | Q(ends_at__gt=now),
+            ).order_by('-created_at'):
             b = biz_map[r.business_id]
             m = member_map.get(r.business_id)
             redemptions_count = RewardRedemption.objects.filter(reward=r).count()
@@ -310,8 +321,10 @@ class DiscoveryView(APIView):
             points_req = r.points_required or 0
             points_eligible = (m.points_balance >= points_req) if m else False
             segment_eligible = (not r.audience_segment or r.audience_segment == customer_segment(b)) if (customer and m) else False
+            is_stamp_reward = r.name == 'Cafe gratis con 10 sellos'
+            claim_action = 'stamp_redeem' if is_stamp_reward else ('discount_redeem' if r.type in {'discount', 'product'} else None)
             eligible = bool(m and segment_eligible and points_eligible and quota_available and
-                            r.type in {'discount', 'product'} and r.name != 'Cafe gratis con 10 sellos')
+                            r.type in {'discount', 'product'} and not is_stamp_reward)
             condition = f"Requiere {points_req} puntos acumulados (no se descuentan)" if points_req > 0 else "Disponible para miembros"
             rewards_list.append({
                 'id': str(r.id),
@@ -320,10 +333,13 @@ class DiscoveryView(APIView):
                 'business_slug': b.slug,
                 'name': r.name,
                 'type': r.type,
+                'claim_action': claim_action,
                 'description': r.description or '',
                 'points_required': points_req,
                 'redemption_limit': r.redemption_limit,
                 'remaining_quota': remaining_quota,
+                'starts_at': r.starts_at.isoformat() if r.starts_at else None,
+                'ends_at': r.ends_at.isoformat() if r.ends_at else None,
                 'active': r.active,
                 'eligible': eligible,
                 'condition': condition,
@@ -351,6 +367,7 @@ class DiscoveryView(APIView):
                 'business_slug': b.slug,
                 'name': c.name,
                 'type': c.type,
+                'claim_action': c.type,
                 'description': c.description or '',
                 'discount_percent': c.discount_percent,
                 'reward_points': c.reward_points,

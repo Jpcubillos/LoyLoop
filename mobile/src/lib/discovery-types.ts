@@ -84,15 +84,17 @@ export type DiscoveryDetail = {
     description?: string | null;
     points_required: number;
     type: "discount" | "points" | "credit" | "product";
+    claim_action?: "stamp_redeem" | "discount_redeem" | "points_boost" | null;
     eligible?: boolean;
     condition?: string;
-  } & Audience & Quota)[];
+  } & Dates & Audience & Quota)[];
   campaigns: ({
     id: string;
     name: string;
     description?: string | null;
     status: string;
     type: "discount_redeem" | "points_boost";
+    claim_action?: "discount_redeem" | "points_boost" | null;
     discount_percent: number | null;
     reward_points: number;
     eligible?: boolean;

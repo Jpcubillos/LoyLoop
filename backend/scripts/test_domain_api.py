@@ -662,6 +662,129 @@ def main():
     client.force_authenticate(actors['customer'])
     assert client.get(f'/api/discovery/{business.slug}/').status_code == 200
 
+    # LL-126: Commercial benefits CRUD, idempotency, MVP gating, validity, quota & concurrent last quota
+    from datetime import timedelta
+    from django.utils import timezone as dj_tz
+    rewards_ep = f'/api/v1/businesses/{business.id}/rewards/'
+    campaigns_ep = f'/api/v1/businesses/{business.id}/campaigns/'
+    offer_prev_ep = f'/api/v1/businesses/{business.id}/offers/preview/'
+    now_dt = dj_tz.now()
+
+    # 126-P1 & 126-F1: tenant/role isolation + MVP blocking V1 segmentation & legacy credit reward creation
+    client.force_authenticate(actors['cashier'])
+    assert client.post(rewards_ep, {'name': 'NoCashier', 'type': 'product'}, format='json').status_code == 403
+    client.force_authenticate(actors['other'])
+    assert client.post(campaigns_ep, {'name': 'NoOther', 'type': 'discount_redeem', 'discount_percent': 10}, format='json').status_code == 403
+
+    client.force_authenticate(actors['owner'])
+    assert client.post(rewards_ep, {'name': 'SegVIP', 'type': 'product', 'audience_segment': 'vip'}, format='json').status_code == 400
+    assert client.post(rewards_ep, {'name': 'CreditMVP', 'type': 'credit', 'credit_amount_cents': 500}, format='json').status_code == 400
+    assert client.post(campaigns_ep, {'name': 'SegRisk', 'type': 'discount_redeem', 'discount_percent': 10, 'audience_segment': 'at_risk'}, format='json').status_code == 400
+
+    # 126-V1 & 126-V2: inverted dates, invalid discount, zero/negative quota
+    assert client.post(rewards_ep, {
+        'name': 'BadDates', 'type': 'product',
+        'starts_at': (now_dt + timedelta(days=2)).isoformat(),
+        'ends_at': (now_dt + timedelta(days=1)).isoformat(),
+    }, format='json').status_code == 400
+    assert client.post(rewards_ep, {'name': 'ZeroLimit', 'type': 'product', 'redemption_limit': 0}, format='json').status_code == 400
+    assert client.post(campaigns_ep, {'name': 'BadPct', 'type': 'discount_redeem', 'discount_percent': 120}, format='json').status_code == 400
+
+    # 126-C1: idempotent create, replay 200, conflict 409, edit & pause
+    r_payload = {
+        'name': 'Café de cortesía LL126',
+        'type': 'product',
+        'points_required': 50,
+        'redemption_limit': 2,
+        'starts_at': (now_dt - timedelta(hours=1)).isoformat(),
+        'ends_at': (now_dt + timedelta(days=5)).isoformat(),
+    }
+    r_create = client.post(rewards_ep, r_payload, format='json', HTTP_IDEMPOTENCY_KEY='ll126-reward-idem-1')
+    assert r_create.status_code == 201, r_create.data
+    assert r_create.data['claim_action'] == 'discount_redeem' and r_create.data['remaining_quota'] == 2
+    r_replay = client.post(rewards_ep, r_payload, format='json', HTTP_IDEMPOTENCY_KEY='ll126-reward-idem-1')
+    assert r_replay.status_code == 200 and r_replay.data['id'] == r_create.data['id']
+    assert client.post(rewards_ep, {**r_payload, 'name': 'Changed'}, format='json', HTTP_IDEMPOTENCY_KEY='ll126-reward-idem-1').status_code == 409
+
+    # 126-E1 & 126-E2: server read-only preview matches eligibility and never mutates or debits points
+    other_mem = BusinessMembership.objects.create(business=other, customer=follower_profile, points_balance=500)
+    assert client.post(offer_prev_ep, {'kind': 'reward', 'offerId': r_create.data['id'], 'membershipId': str(other_mem.id)}, format='json').status_code == 404
+    prev_ok = client.post(offer_prev_ep, {'kind': 'reward', 'offerId': r_create.data['id'], 'membershipId': str(membership.id)}, format='json')
+    assert prev_ok.status_code == 200 and prev_ok.data['previewOnly'] is True and prev_ok.data['eligible'] is True and prev_ok.data['pointsDebited'] == 0
+    follower_mem = BusinessMembership.objects.get(business=business, customer=follower_profile)
+    prev_low = client.post(offer_prev_ep, {'kind': 'reward', 'offerId': r_create.data['id'], 'membershipId': str(follower_mem.id)}, format='json')
+    assert prev_low.status_code == 200 and prev_low.data['eligible'] is False and len(prev_low.data['reasons']) >= 1
+    assert RewardRedemption.objects.filter(reward_id=r_create.data['id']).count() == 0
+
+    # Expired reward hidden from discovery and rejected at claim
+    exp_r = Reward.objects.create(business=business, name='Expired reward', type='product',
+                                  audience_segment='active', ends_at=now_dt - timedelta(minutes=5))
+    client.force_authenticate(actors['customer'])
+    disc_now = client.get(f'/api/discovery/{business.slug}/')
+    assert disc_now.status_code == 200
+    assert all(row['id'] != str(exp_r.id) for row in disc_now.data['rewards'])
+    exp_claim = client.post('/api/v1/claims/', {'actionType': 'discount_redeem', 'businessSlug': business.slug, 'payload': {'rewardId': str(exp_r.id)}}, format='json', HTTP_IDEMPOTENCY_KEY='ll126-exp-1')
+    assert exp_claim.status_code == 400
+
+    # Pause while pending claim exists prevents validation without redeeming or consuming quota
+    pause_cl = client.post('/api/v1/claims/', {'actionType': 'discount_redeem', 'businessSlug': business.slug, 'payload': {'rewardId': r_create.data['id']}}, format='json', HTTP_IDEMPOTENCY_KEY='ll126-pause-pending')
+    assert pause_cl.status_code == 201
+    client.force_authenticate(actors['owner'])
+    assert client.patch(f"{rewards_ep}{r_create.data['id']}/", {'active': False}, format='json').status_code == 200
+    client.force_authenticate(actors['cashier'])
+    assert client.post(route, {'code': pause_cl.data['code']}, format='json').status_code == 400
+    assert RewardRedemption.objects.filter(reward_id=r_create.data['id']).count() == 0
+
+    # Lowering quota below confirmed redemptions is rejected (400) while preserving history
+    client.force_authenticate(actors['owner'])
+    assert client.patch(f"{rewards_ep}{r_create.data['id']}/", {'active': True}, format='json').status_code == 200
+    client.force_authenticate(actors['customer'])
+    c_lim1 = client.post('/api/v1/claims/', {'actionType': 'discount_redeem', 'businessSlug': business.slug, 'payload': {'rewardId': r_create.data['id']}}, format='json', HTTP_IDEMPOTENCY_KEY='ll126-lim-1')
+    c_lim2 = client.post('/api/v1/claims/', {'actionType': 'discount_redeem', 'businessSlug': business.slug, 'payload': {'rewardId': r_create.data['id']}}, format='json', HTTP_IDEMPOTENCY_KEY='ll126-lim-2')
+    assert c_lim1.status_code == 201 and c_lim2.status_code == 201, (c_lim1.data, c_lim2.data)
+    client.force_authenticate(actors['cashier'])
+    assert client.post(route, {'code': c_lim1.data['code']}, format='json').status_code == 200
+    assert client.post(route, {'code': c_lim2.data['code']}, format='json').status_code == 200
+    client.force_authenticate(actors['owner'])
+    assert client.patch(f"{rewards_ep}{r_create.data['id']}/", {'redemption_limit': 1}, format='json').status_code == 400
+    assert RewardRedemption.objects.filter(reward_id=r_create.data['id']).count() == 2
+
+    # 126-Q1 & 126-H1: concurrent last quota race across 2 customers + preserve historical redemptions on edit/delete
+    client.force_authenticate(actors['owner'])
+    race_r = client.post(rewards_ep, {'name': 'Ultimo cupo', 'type': 'product', 'redemption_limit': 1}, format='json', HTTP_IDEMPOTENCY_KEY='ll126-race-rw')
+    assert race_r.status_code == 201
+    race_id = race_r.data['id']
+    pts_before_c = BusinessMembership.objects.get(pk=membership.id).points_balance
+    pts_before_f = follower_mem.points_balance
+    client.force_authenticate(actors['customer'])
+    cl_a = client.post('/api/v1/claims/', {'actionType': 'discount_redeem', 'businessSlug': business.slug, 'payload': {'rewardId': race_id}}, format='json', HTTP_IDEMPOTENCY_KEY='ll126-race-a')
+    client.force_authenticate(follower)
+    cl_b = client.post('/api/v1/claims/', {'actionType': 'discount_redeem', 'businessSlug': business.slug, 'payload': {'rewardId': race_id}}, format='json', HTTP_IDEMPOTENCY_KEY='ll126-race-b')
+    assert cl_a.status_code == 201 and cl_b.status_code == 201
+
+    def validate_race(claim_code):
+        try:
+            w = Client(HTTP_HOST='localhost')
+            w.force_authenticate(actors['cashier'])
+            return w.post(route, {'code': claim_code}, format='json').status_code
+        finally:
+            connections['default'].close()
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        race_statuses = sorted(list(pool.map(validate_race, [cl_a.data['code'], cl_b.data['code']])))
+    assert race_statuses == [200, 400], race_statuses
+    assert RewardRedemption.objects.filter(reward_id=race_id).count() == 1
+    assert BusinessMembership.objects.get(pk=membership.id).points_balance == pts_before_c
+    assert BusinessMembership.objects.get(pk=follower_mem.id).points_balance == pts_before_f
+
+    # Physical delete with redemptions returns 409; pausing keeps historical redemption
+    client.force_authenticate(actors['owner'])
+    assert client.delete(f'{rewards_ep}{race_id}/').status_code == 409
+    assert client.patch(f'{rewards_ep}{race_id}/', {'active': False}, format='json').status_code == 200
+    assert RewardRedemption.objects.filter(reward_id=race_id).count() == 1
+    # Lowering quota below redemptions (2 -> 0 or adding redemption then lowering) is blocked; pause/unpublish preserves history
+    other_mem.delete()
+
     # Cleanup test business
     inactive_biz.delete()
 
