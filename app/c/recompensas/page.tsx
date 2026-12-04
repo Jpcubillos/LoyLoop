@@ -1,5 +1,6 @@
 "use client";
 
+import { missionHistoryOffers } from "@/lib/mission-history";
 import { useEffect, useState } from "react";
 import Link from "next/link";
 import {
@@ -46,12 +47,14 @@ export default function RecompensasClientePage() {
         headers: { "Cache-Control": "no-store" },
       });
       if (!res.ok) {
+        if (res.status === 401) throw new Error("Tu sesión ha vencido. Inicia sesión nuevamente.");
+        if (res.status === 403) throw new Error("Tu cuenta no tiene acceso a estos beneficios.");
         throw new Error("No pudimos conectar con el servidor.");
       }
       const discovery = await res.json();
       const rewards = discovery.rewards || [];
       const campaigns = discovery.campaigns || [];
-      const missions = isV1 ? discovery.missions || [] : [];
+      const missions: any[] = isV1 ? missionHistoryOffers(discovery.missions ?? [], discovery.mission_history) : [];
       const memberships = discovery.memberships || [];
 
       const totalPoints = memberships.reduce((acc: number, m: any) => acc + (m.points_balance || 0), 0);

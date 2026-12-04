@@ -563,3 +563,28 @@ test('MVP basic missions map in getCommerceProfile while keeping V1 missions hid
   assert.equal(profile.basicMissions[0].progress, 2);
   assert.equal(profile.basicMissions[0].goal, 3);
 });
+
+test('runtime clients do not query Supabase PostgREST business tables or RPCs', () => {
+  const roots = ['app', 'components', 'lib', 'mobile/src'];
+  const repo = path.resolve(__dirname, '..');
+  for (const root of roots) {
+    const folder = path.join(repo, root);
+    for (const file of fs.readdirSync(folder, { recursive: true })) {
+      if (!/\.tsx?$/.test(file)) continue;
+      const source = fs.readFileSync(path.join(folder, file), 'utf8');
+      assert.doesNotMatch(source, /\.(?:from|rpc)\(\s*["'`]|\/rest\/v1\//, `${root}/${file}`);
+    }
+  }
+});
+
+test('private mission progress replaces active discovery of the same mission', () => {
+  const { load } = fixture();
+  const { missionHistoryOffers } = load('lib/mission-history.ts');
+  const rows = missionHistoryOffers([{ id: 'started' }, { id: 'new' }], [{
+    mission_id: 'started', business_id: 'store', business_name: 'Cafe',
+    business_slug: 'cafe', name: 'Visits', goal: 3, progress: 2,
+    status: 'expired', reward_awarded: true,
+  }]);
+  assert.equal(Array.from(rows, (row) => row.id).join(','), 'started,new');
+  assert.match(rows[0].condition, /2 \/ 3.*Vencida.*Premio registrado/);
+});

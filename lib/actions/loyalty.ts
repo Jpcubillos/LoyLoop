@@ -4,9 +4,7 @@ import { writeOffer } from "@/lib/backend/offers";
 
 import { revalidatePath } from "next/cache";
 import { redirect } from "next/navigation";
-import { supabase } from "@/lib/supabase/client";
 
-const db = supabase as any;
 
 
 
@@ -356,9 +354,8 @@ export async function deleteCampaign(formData: FormData) {
 }
 
 export async function joinBusiness(slug = "cafe-central") {
-  const {data,error}=await db.from("businesses").select("id").eq("slug",slug).single();
-  if(error || !data) throw new Error("No encontramos el comercio.");
-  await backendRequest(`/memberships/${data.id}/`,"POST",{});
+  const { business } = await backendRequest<{ business: { id: string } }>(`/discovery/${slug}/`);
+  await backendRequest(`/memberships/${business.id}/`, "POST", {});
   revalidatePath("/c");revalidatePath(`/c/${slug}`);
 }
 

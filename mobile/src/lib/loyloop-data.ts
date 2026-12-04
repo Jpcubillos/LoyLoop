@@ -651,6 +651,28 @@ export async function getBusinessDetail(slug: string): Promise<BusinessDetail> {
     }),
   };
 }
+function missionOffers(detail: BusinessDetail): Offer[] {
+  const history = detail.missionHistory ?? [];
+  const participated = new Set(history.map((mission) => mission.id));
+  return [
+    ...history.map((mission): Offer => ({
+      id: mission.id,
+      businessSlug: detail.slug,
+      businessName: detail.name,
+      kind: "mission",
+      title: mission.name,
+      description: "",
+      meta: mission.rewardAwarded ? "Premio registrado"
+        : mission.status === "completed" ? "Completada" : mission.status === "expired" ? "Vencida" : "En curso",
+      available: false,
+      isMember: detail.isMember,
+      progress: mission.progress,
+      goal: mission.goal,
+    })),
+    ...detail.missions.filter((mission) => !participated.has(mission.id)),
+  ];
+}
+
 export async function getRewards(): Promise<Offer[]> {
   const businesses = await getBusinesses({ membership: "member" });
   const details = [];
@@ -660,7 +682,7 @@ export async function getRewards(): Promise<Offer[]> {
     ));
   }
   return details
-    .flatMap((d) => [...d.rewards, ...d.campaigns, ...d.missions])
+    .flatMap((d) => [...d.rewards, ...d.campaigns, ...missionOffers(d)])
     .filter((offer) => offer.eligibleForAudience !== false);
 }
 export async function getOffer(slug: string, id: string) {
@@ -668,7 +690,7 @@ export async function getOffer(slug: string, id: string) {
   const offer = [
     ...detail.rewards,
     ...detail.campaigns,
-    ...detail.missions,
+    ...missionOffers(detail),
   ].find((o) => o.id === id);
   if (!offer) throw new Error("Este beneficio ya no está disponible.");
   return { detail, offer };

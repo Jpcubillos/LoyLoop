@@ -9,7 +9,9 @@ async function proxy(request:Request,context:{params:Promise<{path:string[]}>}) 
     let body:unknown=undefined;
     if (request.method!=='GET') {
       const text=await request.text();
-      if (text.length>32768) return NextResponse.json({ok:false},{status:413});
+      const logoUpload = request.method === 'POST' &&
+        /^v1\/businesses\/[a-f0-9-]{36}\/logo\/upload$/i.test(path.join('/'));
+      if (text.length > (logoUpload ? 2_800_000 : 32_768)) return NextResponse.json({ok:false},{status:413});
       body=text ? JSON.parse(text) : undefined;
     }
     const url=new URL(request.url);

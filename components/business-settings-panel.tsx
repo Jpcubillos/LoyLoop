@@ -102,6 +102,33 @@ export function BusinessSettingsPanel({ business }: Props) {
     });
   }
 
+  async function uploadLogo(file: File) {
+    if (file.size > 2 * 1024 * 1024) {
+      setFeedback({ tone: "err", text: "Selecciona una imagen de hasta 2 MB." });
+      return;
+    }
+    setSaving(true);
+    try {
+      const dataBase64 = await new Promise<string>((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onload = () => resolve(String(reader.result).split(",", 2)[1] ?? "");
+        reader.onerror = () => reject(new Error("No se pudo leer la imagen."));
+        reader.readAsDataURL(file);
+      });
+      const { url } = await backendClient<{ url: string }>(
+        `/v1/businesses/${business.id}/logo/upload/`,
+        "POST",
+        { filename: file.name, contentType: file.type, dataBase64 },
+      );
+      setLogoUrl(url);
+      setFeedback({ tone: "ok", text: "Logo actualizado." });
+    } catch (error) {
+      setFeedback({ tone: "err", text: error instanceof Error ? error.message : "No se pudo guardar el logo." });
+    } finally {
+      setSaving(false);
+    }
+  }
+
   async function savePublicProfile(e: React.FormEvent) {
     e.preventDefault();
     if (saving) return;
@@ -322,6 +349,20 @@ export function BusinessSettingsPanel({ business }: Props) {
               value={logoUrl}
               onChange={(e) => { setLogoUrl(e.target.value); setDirty(true); }}
               placeholder="https://.../storage/v1/object/public/..."
+              className="rounded-lg border border-line bg-slate-50 px-3 py-2 font-normal"
+            />
+          </label>
+          <label className="grid gap-1 text-sm font-bold">
+            Cargar logo
+            <input
+              type="file"
+              accept="image/png,image/jpeg,image/webp"
+              disabled={saving}
+              onChange={(event) => {
+                const file = event.target.files?.[0];
+                event.target.value = "";
+                if (file) void uploadLogo(file);
+              }}
               className="rounded-lg border border-line bg-slate-50 px-3 py-2 font-normal"
             />
           </label>

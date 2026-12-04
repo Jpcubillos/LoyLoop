@@ -1,28 +1,22 @@
 import Link from "next/link";
-import { Coffee, Gift, Search, Sparkles, Store, UserRound, Waves, Scissors } from "lucide-react";
+import { Coffee, Search, Sparkles, Store, UserRound, Waves, Scissors } from "lucide-react";
 import { CustomerBottomNav } from "@/components/customer-bottom-nav";
-import { getCustomerBusinessesForDemo } from "@/lib/data/demo";
+import { getCustomerBusinesses } from "@/lib/data/memberships";
 
-const joinedBusinesses = [
-  { name: "Cafe Central", category: "Cafeteria", points: 120, credit: "$5.000", href: "/c/cafe-central", icon: Coffee },
-  { name: "Barberia Norte", category: "Barberia", points: 80, credit: "15% off", href: "/c/comercios", icon: Scissors },
-  { name: "Green Wash", category: "Lavadero", points: 45, credit: "2x puntos", href: "/c/comercios", icon: Waves }
-];
-
-const nearbyBusinesses = [
-  ["Sushi 45", "Restaurante", "Credito de bienvenida"],
-  ["FitBox", "Gimnasio", "Pase gratis"],
-  ["Pet Vida", "Veterinaria", "10% primera visita"]
-];
+import { getCustomerBenefits, getExploreCatalog } from "@/lib/data/customer";
 
 export default async function CustomerHubPage() {
-  const supabaseBusinesses = await getCustomerBusinessesForDemo();
-  const businesses = supabaseBusinesses.length
-    ? supabaseBusinesses.map((business, index) => ({
-        ...business,
-        icon: [Coffee, Scissors, Waves][index] ?? Store
-      }))
-    : joinedBusinesses;
+  const v1 = process.env.NEXT_PUBLIC_LOYLOOP_PHASE === "v1";
+  const [memberships, explore, benefits] = await Promise.all([
+    getCustomerBusinesses(),
+    getExploreCatalog(),
+    v1 ? getCustomerBenefits("v1") : null,
+  ]);
+  const missions = benefits?.items.filter((item) => item.kind === "mission").slice(0, 3) ?? [];
+  const businesses = memberships.map((business, index) => ({
+    ...business,
+    icon: [Coffee, Scissors, Waves][index] ?? Store,
+  }));
 
   return (
     <main className="min-h-screen bg-slate-100">
@@ -30,7 +24,7 @@ export default async function CustomerHubPage() {
         <header className="bg-white px-5 pb-5 pt-8">
           <div className="flex items-center justify-between">
             <div>
-              <p className="text-sm font-bold text-muted">Hola, Juan</p>
+              <p className="text-sm font-bold text-muted">LoyLoop</p>
               <h1 className="mt-1 text-2xl font-black">Tus comercios</h1>
             </div>
             <div className="grid h-11 w-11 place-items-center rounded-full bg-brand-50 text-brand-700">
@@ -55,8 +49,9 @@ export default async function CustomerHubPage() {
           <section>
             <h2 className="mb-3 text-sm font-black">Comercios donde ya estas registrado</h2>
             <div className="space-y-3">
+              {!businesses.length && <p className="text-sm text-muted">Todavia no perteneces a un comercio.</p>}
               {businesses.map((business) => (
-                <Link key={business.name} href={business.href} className="block rounded-lg border border-line bg-white p-4">
+                <Link key={business.id} href={business.href} className="block rounded-lg border border-line bg-white p-4">
                   <div className="flex items-center gap-3">
                     <span className="grid h-12 w-12 place-items-center rounded-lg bg-brand-50 text-brand-600">
                       <business.icon className="h-6 w-6" />
@@ -75,15 +70,28 @@ export default async function CustomerHubPage() {
             </div>
           </section>
 
+          {missions.length > 0 && (
+            <section>
+              <h2 className="mb-3 text-sm font-black">Tus misiones</h2>
+              <div className="grid gap-3">
+                {missions.map((mission) => (
+                  <Link key={mission.id} href={`/c/${mission.businessSlug}?phase=v1`} className="rounded-lg border border-line bg-white p-4">
+                    <p className="font-black">{mission.title}</p>
+                    <p className="text-sm text-muted">{mission.condition}</p>
+                  </Link>
+                ))}
+              </div>
+            </section>
+          )}
+
           <section>
             <h2 className="mb-3 text-sm font-black">Descubre cerca de ti</h2>
             <div className="grid gap-3">
-              {nearbyBusinesses.map(([name, category, benefit]) => (
-                <div key={name} className="rounded-lg border border-line bg-white p-4">
+              {explore.items.filter((business) => !business.isMember).slice(0, 3).map(({ name, category, slug }) => (
+                <Link key={slug} href={`/c/${slug}`} className="rounded-lg border border-line bg-white p-4">
                   <p className="font-black">{name}</p>
                   <p className="text-sm text-muted">{category}</p>
-                  <p className="mt-2 text-sm font-bold text-emerald-700">{benefit}</p>
-                </div>
+                </Link>
               ))}
             </div>
           </section>

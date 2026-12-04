@@ -43,6 +43,14 @@ class Client(DRFClient):
 
 
 def main():
+    with connection.cursor() as cursor:
+        cursor.execute('CREATE SCHEMA storage')
+        cursor.execute('CREATE TABLE storage.buckets (id text PRIMARY KEY, name text, public boolean, file_size_limit integer, allowed_mime_types text[])')
+        cursor.execute('CREATE TABLE storage.objects (bucket_id text, name text)')
+        cursor.execute('ALTER TABLE storage.objects ENABLE ROW LEVEL SECURITY')
+        cursor.execute('GRANT USAGE ON SCHEMA storage TO authenticated')
+        cursor.execute('GRANT SELECT, INSERT, UPDATE ON storage.objects TO authenticated')
+        cursor.execute("CREATE OR REPLACE FUNCTION auth.jwt() RETURNS jsonb LANGUAGE sql AS $$ SELECT coalesce(nullif(current_setting('request.jwt.claims',true),''),'{}')::jsonb $$")
     call_command('migrate', verbosity=0, interactive=False)
     call_command('makemigrations', 'loyalty', check=True, dry_run=True, verbosity=0)
     from loyalty.management.commands.provision_backend_role import grant_runtime_access
@@ -67,6 +75,25 @@ def main():
             cursor.execute('INSERT INTO auth.users(id) VALUES(%s)',[principal.id])
     business=Business.objects.create(slug='domain-fixture',name='Fixture',category='Test',owner_user_id=actors['owner'].id)
     other=Business.objects.create(slug='domain-other',name='Other',category='Test',owner_user_id=actors['other'].id)
+
+    # Storage RLS applies owner identity and MFA to exact scoped object paths.
+    from django.db import transaction
+    with transaction.atomic(), connection.cursor() as cursor:
+        cursor.execute('SET LOCAL ROLE authenticated')
+        cursor.execute("SELECT set_config('request.jwt.claim.sub',%s,true)", [str(actors['owner'].id)])
+        cursor.execute('INSERT INTO storage.objects(bucket_id,name) VALUES (%s,%s)', ['business-logos', f'{business.id}/logo'])
+        cursor.execute('SELECT public.loyloop_can_write_business_logo(%s)', [f'{other.id}/logo'])
+        assert cursor.fetchone() == (False,)
+    with transaction.atomic(), connection.cursor() as cursor:
+        cursor.execute('UPDATE businesses SET mfa_required=TRUE WHERE id=%s', [business.id])
+        cursor.execute('SET LOCAL ROLE authenticated')
+        cursor.execute("SELECT set_config('request.jwt.claim.sub',%s,true)", [str(actors['owner'].id)])
+        cursor.execute('SELECT public.loyloop_can_write_business_logo(%s)', [f'{business.id}/logo'])
+        assert cursor.fetchone() == (False,)
+        cursor.execute("SELECT set_config('request.jwt.claims','{\"aal\":\"aal2\"}',true)")
+        cursor.execute('SELECT public.loyloop_can_write_business_logo(%s)', [f'{business.id}/logo'])
+        assert cursor.fetchone() == (True,)
+        transaction.set_rollback(True)
     for role in ('owner','cashier'):
         AppUser.objects.create(auth_user_id=actors[role].id,email=actors[role].email,
             full_name=role.title(),account_type='business',business=business,business_role=role,active=True)
@@ -985,6 +1012,10 @@ def main():
         assert v1_disc.status_code == 200
         assert all(row['id'] != str(exp_ms.id) for row in v1_disc.data['missions'])
         assert any(row['mission_id'] == str(exp_ms.id) and row['expired'] is True for row in v1_disc.data['mission_history'])
+        hub_history = client.get('/api/discovery/?phase=v1').data['mission_history']
+        assert any(row['mission_id'] == str(exp_ms.id) and row['expired'] for row in hub_history)
+        assert all(row['business_slug'] and row['business_id'] for row in hub_history)
+        assert Client(HTTP_HOST='localhost').get('/api/discovery/?phase=v1').data['mission_history'] == []
 
     # Cleanup test business
     inactive_biz.delete()
@@ -1011,8 +1042,10 @@ if __name__=='__main__':
         main()
     finally:
         # CI-only destructive teardown, guarded by the exact isolated DB above.
+        ActivityReceipt.objects.all().delete()
         call_command('migrate','loyalty','zero',verbosity=0,interactive=False)
         with connection.cursor() as cursor:
+            cursor.execute('DROP SCHEMA IF EXISTS storage CASCADE')
             cursor.execute('DROP OWNED BY loyloop_backend')
             cursor.execute('DROP ROLE loyloop_backend')
         connection.close()

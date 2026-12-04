@@ -21,6 +21,8 @@ El repositorio integrado usa `Jpcubillos/LoyLoop`; el historial anterior de `Jpc
 
 La arquitectura de LL-231 tiene su conexión y corte LL-235 aplicado al proyecto de pruebas existente: Django gestiona esquema y escrituras de negocio; Supabase aloja PostgreSQL, Auth y Storage. Ocho migraciones aplicadas; rol runtime mínimo separado del propietario; clientes sin escritura directa/RPC de negocio. El catálogo conserva lecturas Supabase. Docker local y el túnel temporal no actualizan el admin publicado: cada cliente requiere su despliegue/configuración. Evidencia: [LL-235](hus/LL-235.md).
 
+LL-247 usa Django/DRF para las lecturas y escrituras de negocio en web y móvil. El cliente envía el JWT de Supabase Auth. Django valida las imágenes y autoriza las rutas de Storage según la identidad que realiza la operación. La migración 0018 prepara el bucket y las políticas de logos en Supabase. El estado de despliegue se comprueba por entorno. [Contrato y evidencia](hus/LL-247.md).
+
 ## Mapa del código móvil
 
 | Ruta/archivo | Uso |

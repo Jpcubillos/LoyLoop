@@ -18,6 +18,36 @@ from .models import (Business, BusinessMembership, LoyaltyEvent, Reward,
                      BusinessPlanAssignment)
 
 
+def mission_history_for(customer, now, business=None):
+    if not customer:
+        return []
+    memberships = CustomerMission.objects.select_related('mission__business', 'completion').filter(
+        customer=customer, mission__mission_scope='v1_custom',
+    )
+    if business is not None:
+        memberships = memberships.filter(mission__business=business)
+    history = []
+    for participation in memberships.order_by('-updated_at', 'id')[:100]:
+        mission = participation.mission
+        _, ends_at = mission_window(mission, participation.frozen_rule_snapshot or {})
+        expired = bool(ends_at and ends_at <= now)
+        history.append({
+            'mission_id': str(mission.id),
+            'business_id': str(mission.business_id),
+            'business_name': mission.business.name,
+            'business_slug': mission.business.slug,
+            'name': mission.name,
+            'goal': participation.frozen_goal or mission.goal,
+            'progress': participation.progress,
+            'status': 'expired' if expired and participation.status != 'completed' else participation.status,
+            'rule_version': participation.frozen_rule_version,
+            'completed_at': participation.completed_at.isoformat() if participation.completed_at else None,
+            'reward_awarded': hasattr(participation, 'completion'),
+            'expired': expired,
+        })
+    return history
+
+
 class DiscoveryView(APIView):
     authentication_classes = [SupabaseAuthentication]
     permission_classes = [AllowAny]
@@ -212,24 +242,7 @@ class DiscoveryView(APIView):
                         'condition': condition,
                         'created_at': m.created_at.isoformat() if m.created_at else None,
                     })
-                if customer:
-                    for cm in CustomerMission.objects.select_related('mission', 'completion').filter(
-                            customer=customer, mission__business=business, mission__mission_scope='v1_custom'
-                        ).order_by('-updated_at'):
-                        ms = cm.mission
-                        _, ends_at = mission_window(ms, cm.frozen_rule_snapshot or {})
-                        is_expired = bool(ends_at and ends_at <= now)
-                        mission_history.append({
-                            'mission_id': str(ms.id),
-                            'name': ms.name,
-                            'goal': cm.frozen_goal or ms.goal,
-                            'progress': cm.progress,
-                            'status': 'expired' if (is_expired and cm.status != 'completed') else cm.status,
-                            'rule_version': cm.frozen_rule_version,
-                            'completed_at': cm.completed_at.isoformat() if cm.completed_at else None,
-                            'reward_awarded': hasattr(cm, 'completion'),
-                            'expired': is_expired,
-                        })
+                mission_history = mission_history_for(customer, now, business)
 
             activity_list = list(LoyaltyEvent.objects.filter(
                 customer=customer, business=business,
@@ -546,4 +559,5 @@ class DiscoveryView(APIView):
             'campaigns': campaigns_list,
             'basic_missions': basic_missions_list,
             'missions': missions_list,
+            'mission_history': mission_history_for(customer, now) if phase_v1 else [],
         })

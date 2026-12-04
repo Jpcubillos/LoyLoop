@@ -56,21 +56,12 @@ export async function uploadAvatar(base64: string) {
     await updateProfile("avatar", `data:image/jpeg;base64,${base64}`);
     return;
   }
-  const {
-    data: { session },
-  } = await supabase.auth.getSession();
-  if (!session) throw new Error("Inicia sesión para actualizar tu avatar.");
-  const bytes = Uint8Array.from(atob(base64), (ch) => ch.charCodeAt(0));
-  if (bytes.byteLength > 2097152)
-    throw new Error("Elige una imagen de menos de 2 MB.");
-  const path = `${session.user.id}/avatar.jpg`;
-  const { error } = await supabase.storage
-    .from("avatars")
-    .upload(path, bytes, { contentType: "image/jpeg", upsert: true });
-  if (error)
-    throw new Error("No se pudo guardar el avatar. Inténtalo de nuevo.");
-  const { data } = supabase.storage.from("avatars").getPublicUrl(path);
-  await updateProfile("avatar", `${data.publicUrl}?v=${Date.now()}`);
+  const { url } = await businessApi<{ url: string }>("/v1/me/avatar/", "POST", {
+    filename: "avatar.jpg",
+    contentType: "image/jpeg",
+    dataBase64: base64,
+  });
+  await updateProfile("avatar", url);
 }
 export async function deleteAccount() {
   if (isDemo)
@@ -80,11 +71,9 @@ export async function deleteAccount() {
   } = await supabase.auth.getSession();
   if (!session) throw new Error("Inicia sesión para eliminar tu cuenta.");
   await businessApi("/account/deletion-check/", "POST", {});
-  const { error: storageError } = await supabase.storage
-    .from("avatars")
-    .remove([`${session.user.id}/avatar.jpg`]);
-  if (storageError && session.user.user_metadata.avatar_url)
-    throw new Error("No pudimos eliminar tu avatar. Inténtalo de nuevo.");
+  if (session.user.user_metadata.avatar_url) {
+    await businessApi("/v1/me/avatar/", "DELETE");
+  }
   await businessApi("/account/", "DELETE");
   await supabase.auth.signOut({ scope: "local" });
 }

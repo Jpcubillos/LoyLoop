@@ -1,7 +1,7 @@
 """Versioned domain contracts. /api/legacy routes remain in loyalty.urls."""
 from django.urls import path
 from .v1_api import (MyProfileView, BusinessCatalogView, BusinessLocationsView,
-    BusinessPreviewView, BusinessLogoUploadView, MyMembershipsView,
+    BusinessPreviewView, BusinessLogoUploadView, BusinessLogoWriteView, MyAvatarView, MyMembershipsView,
     MerchantMembershipsView, MyPointsView, MyMissionsView, MerchantPointsView,
     MyStampCardsView, MerchantStampCardsView, IdentityIssueView,
     IdentityVerifyView, PlanCatalogView, BusinessPlanView, PlatformOverviewView,
@@ -18,6 +18,7 @@ urlpatterns=[
     path('session/revoke/',SessionRevokeView.as_view()),
     path('auth/guard/',PublicAuthGuardView.as_view()),
     path('me/profile/',MyProfileView.as_view()),
+    path('me/avatar/',MyAvatarView.as_view()),
     path('me/memberships/',MyMembershipsView.as_view()),
     path('me/points/',MyPointsView.as_view()),
     path('me/missions/',MyMissionsView.as_view()),
@@ -31,6 +32,7 @@ urlpatterns=[
     path('businesses/<uuid:business_id>/locations/<uuid:location_id>/',BusinessLocationsView.as_view()),
     path('businesses/<uuid:business_id>/preview/',BusinessPreviewView.as_view()),
     path('businesses/<uuid:business_id>/logo/',BusinessLogoUploadView.as_view()),
+    path('businesses/<uuid:business_id>/logo/upload/',BusinessLogoWriteView.as_view()),
     path('businesses/<uuid:business_id>/award-rules/',BusinessAwardRulesView.as_view()),
     path('businesses/<uuid:business_id>/activities/<uuid:receipt_id>/reverse/',ReverseActivityView.as_view()),
     path('businesses/<uuid:business_id>/memberships/',MerchantMembershipsView.as_view()),

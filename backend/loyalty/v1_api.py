@@ -419,12 +419,43 @@ class BusinessLogoUploadView(DomainView):
         return Response({'ok': True, 'validated': True, 'businessId': str(business.id), **result}, status=200)
 
 
+class BusinessLogoWriteView(DomainView):
+    def post(self, request, business_id):
+        from .storage_media import upload_image
+
+        business = business_for(request.user, business_id, {'owner'})
+        url = upload_image(request.data, 'business-logos', f'{business.id}/logo',
+                           authorization=request.headers.get('Authorization'))
+        Business.objects.filter(pk=business.id).update(logo_url=url)
+        return Response({'url': url})
+
+
+class MyAvatarView(DomainView):
+    def post(self, request):
+        from .storage_media import upload_image
+
+        authorization = request.headers.get('Authorization')
+        if not authorization:
+            raise PermissionDenied()
+        url = upload_image(request.data, 'avatars', f'{request.user.id}/avatar.jpg',
+                           authorization=authorization)
+        return Response({'url': url})
+
+    def delete(self, request):
+        from .storage_media import remove_avatar
+
+        remove_avatar(request.user.id, request.headers.get('Authorization'))
+        return Response(status=204)
+
+
 class MyMembershipsView(DomainView):
     def get(self, request):
         customer = customer_for(request.user)
         rows = BusinessMembership.objects.filter(customer=customer).select_related('business').order_by('business__name','pk')[:100]
         return Response([{'id':str(item.id),'businessId':str(item.business_id),
                           'businessName':item.business.name,'pointsAccumulated':item.points_balance,
+                          'businessSlug':item.business.slug,'category':item.business.category,
+                          'creditBalanceCents':item.credit_balance_cents,
                           'tier':item.tier, 'joinedAt':item.joined_at.isoformat()}
                          for item in rows])
 
