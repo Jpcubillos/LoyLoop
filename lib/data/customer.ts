@@ -446,7 +446,10 @@ export async function getExploreCatalog(params?: {
         };
       });
 
-      const categories = ["Todos", ...Array.from(new Set(catalog.map((c: any) => c.category).filter(Boolean))) as string[]];
+      const rawCategories = Array.isArray(data.available_categories) && data.available_categories.length > 0
+        ? data.available_categories
+        : catalog.map((c: any) => c.category);
+      const categories = ["Todos", ...Array.from(new Set(rawCategories.filter(Boolean))) as string[]];
 
       return {
         items,
@@ -504,11 +507,25 @@ export type CommerceProfile = {
     address: string;
     city?: string;
     logoUrl?: string;
+    openingHours?: Record<string, { closed?: boolean; ranges?: { open: string; close: string }[] }>;
+    timezone?: string;
+    mapsUrl?: string | null;
     isAvailable: boolean;
     isMember: boolean;
     points: number;
     tier: string;
-    sedes: Array<{ id: string; name: string; address: string; city?: string }>;
+    sedes: Array<{
+      id: string;
+      name: string;
+      address: string;
+      city?: string;
+      latitude?: number | null;
+      longitude?: number | null;
+      openingHours?: Record<string, { closed?: boolean; ranges?: { open: string; close: string }[] }>;
+      timezone?: string;
+      isPrimary?: boolean;
+      mapsUrl?: string | null;
+    }>;
   };
   membership: {
     id: string;
@@ -578,11 +595,25 @@ export async function getCommerceProfile(slug: string, phase?: string): Promise<
           address: b.address || "",
           city: b.city || "",
           logoUrl: b.logo_url,
+          openingHours: b.opening_hours || {},
+          timezone: b.timezone || "America/Bogota",
+          mapsUrl: b.maps_url || null,
           isAvailable: b.is_available ?? true,
           isMember: Boolean(b.is_member ?? m),
           points: b.points_balance ?? m?.points_balance ?? 0,
           tier: b.tier ?? m?.tier ?? "Miembro",
-          sedes: b.sedes || (b.address ? [{ id: b.id, name: "Sede Principal", address: b.address, city: b.city || "" }] : []),
+          sedes: (b.sedes || (b.address ? [{ id: b.id, name: "Sede Principal", address: b.address, city: b.city || "" }] : [])).map((sede: any) => ({
+            id: sede.id,
+            name: sede.name,
+            address: sede.address,
+            city: sede.city || "",
+            latitude: sede.latitude ?? null,
+            longitude: sede.longitude ?? null,
+            openingHours: sede.opening_hours || {},
+            timezone: sede.timezone || b.timezone || "America/Bogota",
+            isPrimary: Boolean(sede.is_primary),
+            mapsUrl: sede.maps_url || null,
+          })),
         },
         membership: m ? {
           id: m.id,

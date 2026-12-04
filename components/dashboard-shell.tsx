@@ -3,6 +3,7 @@ import { usesDjango, syncBackendSession, backendClient } from "@/lib/backend/cli
 
 import Link from "next/link";
 import { usePathname } from "next/navigation";
+import { useEffect, useState } from "react";
 import {
   BarChart3,
   ClipboardList,
@@ -52,6 +53,28 @@ const navItems = navGroups.flatMap((group) => group.items);
 
 export function DashboardShell({ children }: { children: React.ReactNode }) {
   const pathname = usePathname();
+  const [businessName, setBusinessName] = useState("Comercio");
+
+  useEffect(() => {
+    let active = true;
+    backendClient<{ business_id: string | null; businesses: { id: string; name: string }[] }>("/session/")
+      .then((session) => {
+        if (!active) return;
+        const found = session.businesses?.find((b) => b.id === session.business_id) ?? session.businesses?.[0];
+        if (found?.name) setBusinessName(found.name);
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  const initials = businessName
+    .split(/\s+/)
+    .filter(Boolean)
+    .slice(0, 2)
+    .map((part) => part[0]?.toUpperCase() ?? "")
+    .join("") || "LL";
 
   async function signOut() {
     await syncBackendSession(null, { scope: "local", reason: "logout" }).catch(() => {});
@@ -121,7 +144,7 @@ export function DashboardShell({ children }: { children: React.ReactNode }) {
                   <Store className="h-5 w-5" />
                 </span>
                 <div>
-                  <p className="text-sm font-bold">Café Central</p>
+                  <p className="text-sm font-bold">{businessName}</p>
                   <p className="text-xs text-muted">Panel del comercio</p>
                 </div>
               </div>
@@ -133,8 +156,8 @@ export function DashboardShell({ children }: { children: React.ReactNode }) {
                   <QrCode className="h-4 w-4" />
                   QR del comercio
                 </Link>
-                <span className="grid h-10 w-10 place-items-center rounded-full bg-gradient-to-br from-brand-500 to-brand-600 text-xs font-bold text-white shadow-[0_5px_14px_rgba(250,64,89,.2)]" aria-label="Café Central">
-                  CC
+                <span className="grid h-10 w-10 place-items-center rounded-full bg-gradient-to-br from-brand-500 to-brand-600 text-xs font-bold text-white shadow-[0_5px_14px_rgba(250,64,89,.2)]" aria-label={businessName}>
+                  {initials}
                 </span>
                 <button
                   className="grid h-10 w-10 place-items-center rounded-[14px] border border-line bg-white text-muted transition hover:border-brand-100 hover:text-brand-700"

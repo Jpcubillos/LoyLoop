@@ -440,3 +440,54 @@ test('LL-96: auth guard rejects cross-origin, enforces rate limits without enume
   assert.ok(secPatch);
   assert.deepEqual(JSON.parse(secPatch.options.body), { mfaRequired: true });
 });
+
+test('LL-129: discovery exposes available_categories and commerce profile preserves opening hours and safe mapsUrl', async () => {
+  const { state, load } = fixture();
+  state.token = 'customer-session';
+  const customerApi = load('lib/data/customer.ts');
+
+  state.result = {
+    catalog: [
+      { id: 'b-1', slug: 'cafe-central', name: 'Café Central', category: 'Cafetería', address: 'Cra 7', is_available: true, is_member: false, points_balance: 0, tier: 'Miembro' }
+    ],
+    available_categories: ['Cafetería', 'Restaurante'],
+    pagination: { page: 1, pageSize: 12, total: 1, totalPages: 1, hasNext: false, hasPrev: false },
+    rewards: [],
+    campaigns: [],
+  };
+  const explore = await customerApi.getExploreCatalog({ category: 'Cafetería' });
+  assert.deepEqual([...explore.categories], ['Todos', 'Cafetería', 'Restaurante']);
+
+  state.result = {
+    business: {
+      id: '50000000-0000-0000-0000-000000000005',
+      slug: 'cafe-central',
+      name: 'Café Central',
+      category: 'Cafetería',
+      timezone: 'America/Bogota',
+      opening_hours: { mon: { closed: false, ranges: [{ open: '08:00', close: '18:00' }] } },
+      maps_url: 'https://www.google.com/maps/search/?api=1&query=4.65,-74.05',
+      is_available: true,
+      is_member: false,
+      sedes: [{
+        id: 'loc-1',
+        name: 'Sede Chapinero',
+        address: 'Calle 63',
+        city: 'Bogotá',
+        latitude: 4.65,
+        longitude: -74.05,
+        opening_hours: { mon: { closed: false, ranges: [{ open: '08:00', close: '18:00' }] } },
+        maps_url: 'https://www.google.com/maps/search/?api=1&query=4.65,-74.05',
+      }],
+    },
+    membership: null,
+    stamps: null,
+    rewards: [],
+    campaigns: [],
+    missions: [],
+    activity: [],
+  };
+  const profile = await customerApi.getCommerceProfile('cafe-central');
+  assert.equal(profile.business.sedes[0].mapsUrl, 'https://www.google.com/maps/search/?api=1&query=4.65,-74.05');
+  assert.equal(profile.business.sedes[0].openingHours.mon.ranges[0].open, '08:00');
+});

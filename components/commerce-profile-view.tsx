@@ -123,9 +123,9 @@ export function CommerceProfileView({
                   {isMember ? "Miembro" : "Disponible"}
                 </span>
               </div>
-              <p className="text-xs text-blue-100">{business.category}</p>
+              <p className="text-xs text-white/85">{business.category}</p>
               {business.address && (
-                <p className="mt-1 flex items-center gap-1 text-xs text-blue-100 truncate">
+                <p className="mt-1 flex items-center gap-1 text-xs text-white/85 truncate">
                   <MapPin className="h-3 w-3 shrink-0" />
                   {business.address}
                 </p>
@@ -138,7 +138,7 @@ export function CommerceProfileView({
         <section className="flex flex-1 flex-col gap-4 p-4 pb-24">
           {/* CASO: NO MIEMBRO -> Propuesta, Sedes y CTA de Unión */}
           {!isMember && (
-            <div className="rounded-xl border border-brand-200 bg-white p-5 shadow-sm">
+            <div className="rounded-xl border border-brand-100 bg-white p-5 shadow-sm">
               <div className="flex items-start gap-3">
                 <span className="grid h-12 w-12 shrink-0 place-items-center rounded-xl bg-brand-50 text-brand-600">
                   <Gift className="h-6 w-6" />
@@ -159,12 +159,32 @@ export function CommerceProfileView({
                     <MapPin className="h-3.5 w-3.5 text-brand-500" />
                     Sedes disponibles:
                   </p>
-                  <div className="mt-1.5 space-y-1">
-                    {business.sedes.map((sede) => (
-                      <p key={sede.id} className="text-xs text-slate-600">
-                        • {sede.name} — {sede.address}
-                      </p>
-                    ))}
+                  <div className="mt-2 space-y-2">
+                    {business.sedes.map((sede) => {
+                      const mapHref =
+                        sede.mapsUrl && sede.mapsUrl.startsWith("https://")
+                          ? sede.mapsUrl
+                          : `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(
+                              sede.latitude != null && sede.longitude != null
+                                ? `${sede.latitude},${sede.longitude}`
+                                : `${sede.address}${sede.city ? `, ${sede.city}` : ""}`
+                            )}`;
+                      return (
+                        <div key={sede.id} className="flex items-center justify-between gap-2 text-xs text-slate-600">
+                          <span className="min-w-0 truncate">
+                            • <strong className="text-slate-800">{sede.name}</strong> — {sede.address}
+                          </span>
+                          <a
+                            href={mapHref}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="shrink-0 font-bold text-brand-600 hover:underline"
+                          >
+                            Cómo llegar
+                          </a>
+                        </div>
+                      );
+                    })}
                   </div>
                 </div>
               )}
@@ -362,6 +382,50 @@ export function CommerceProfileView({
                     <span className="font-bold text-slate-900">{delta}</span>
                   </div>
                 ))}
+              </div>
+            </div>
+          )}
+
+          {/* Sedes y mapa externo */}
+          {business.sedes.length > 0 && (
+            <div className="rounded-xl border border-line bg-white p-4 shadow-sm">
+              <div className="mb-3 flex items-center gap-2">
+                <MapPin className="h-4 w-4 text-brand-600" />
+                <h3 className="text-sm font-black text-slate-900">Ubicaciones y horarios</h3>
+              </div>
+              <div className="space-y-3">
+                {business.sedes.map((sede) => {
+                  const mapHref =
+                    sede.mapsUrl && sede.mapsUrl.startsWith("https://")
+                      ? sede.mapsUrl
+                      : `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(
+                          sede.latitude != null && sede.longitude != null
+                            ? `${sede.latitude},${sede.longitude}`
+                            : `${sede.address}${sede.city ? `, ${sede.city}` : ""}`
+                        )}`;
+                  const hoursSummary = Object.entries(sede.openingHours || {})
+                    .filter(([, entry]) => !entry?.closed && entry?.ranges?.length)
+                    .slice(0, 2)
+                    .map(([day, entry]) => `${day}: ${entry.ranges?.[0]?.open}-${entry.ranges?.[0]?.close}`)
+                    .join(" · ");
+                  return (
+                    <div key={sede.id} className="flex items-start justify-between gap-3 rounded-lg border border-slate-100 bg-slate-50 p-3 text-xs">
+                      <div className="min-w-0">
+                        <p className="font-bold text-slate-900">{sede.name}</p>
+                        <p className="text-muted">{sede.address}{sede.city ? `, ${sede.city}` : ""}</p>
+                        {hoursSummary && <p className="mt-1 text-[11px] text-emerald-700">{hoursSummary}</p>}
+                      </div>
+                      <a
+                        href={mapHref}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="shrink-0 rounded-lg border border-brand-100 bg-white px-2.5 py-1.5 font-bold text-brand-700 hover:bg-brand-50"
+                      >
+                        Cómo llegar
+                      </a>
+                    </div>
+                  );
+                })}
               </div>
             </div>
           )}

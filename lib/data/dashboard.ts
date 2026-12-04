@@ -77,6 +77,23 @@ export type BusinessAwardRuleSettings = {
   effectiveFrom?: string;
 };
 
+export type OpeningHoursMap = Record<string, { closed?: boolean; ranges?: { open: string; close: string }[] }>;
+
+export type BusinessLocationItem = {
+  id: string;
+  name: string;
+  address: string;
+  city: string;
+  latitude?: number | null;
+  longitude?: number | null;
+  opening_hours?: OpeningHoursMap;
+  timezone?: string;
+  is_primary?: boolean;
+  active: boolean;
+  maps_url?: string | null;
+  updated_at?: string | null;
+};
+
 type BusinessProfile = {
   id: string;
   name: string;
@@ -84,8 +101,14 @@ type BusinessProfile = {
   address: string | null;
   city: string | null;
   description: string | null;
+  logo_url?: string | null;
+  is_published?: boolean;
+  timezone?: string;
+  opening_hours?: OpeningHoursMap;
+  maps_url?: string | null;
+  available_categories?: string[];
   status?: string;
-  locations?: { name: string; address: string; city: string; active: boolean }[];
+  locations?: BusinessLocationItem[];
   vip_purchase_threshold?: number;
   at_risk_days?: number;
   inactive_days?: number;

@@ -21,7 +21,7 @@ from rest_framework.exceptions import APIException, PermissionDenied
 
 from config.audit import record_event
 from config.telemetry import tenant
-from .models import (ActivityReceipt, Business, BusinessMembership, Campaign,
+from .models import (ActivityReceipt, Business, BusinessLocation, BusinessMembership, Campaign,
                      CampaignRedemption, ClaimRequest, CustomerProfile,
                      IdentityChallenge, LoyaltyEvent, Reward, StampCard,
                      StampCompletion, RewardRedemption, BusinessAwardRule)
@@ -178,7 +178,8 @@ def set_business_award_rule(*, business, points_per_purchase, stamps_per_purchas
 
 @transaction.atomic
 def record_confirmed_activity(*, business, membership_id, actor_id, reference,
-                              points=None, stamps=None, card_id=None, reason='', purchase_cents=None):
+                              points=None, stamps=None, card_id=None, reason='',
+                              purchase_cents=None, location_id=None):
     """A verified merchant records ONE externally confirmed activity.
 
     The business+reference constraint and advisory key lock serialize duplicate
@@ -215,12 +216,15 @@ def record_confirmed_activity(*, business, membership_id, actor_id, reference,
     try:
         member_id = UUID(str(membership_id))
         card_uuid = UUID(str(card_id)) if card_id is not None else None
+        loc_uuid = UUID(str(location_id)) if location_id is not None else None
     except (ValueError, TypeError):
         invalid('Identificador no valido.')
     payload = {'membership_id': str(member_id), 'points': points, 'stamps': stamps,
                'card_id': str(card_uuid) if card_uuid else None, 'reason': reason.strip()}
     if purchase_cents is not None:
         payload['purchase_cents'] = purchase_cents
+    if loc_uuid is not None:
+        payload['location_id'] = str(loc_uuid)
     fingerprint = _fingerprint(payload)
     if existing:
         if existing.fingerprint != fingerprint:
@@ -228,6 +232,18 @@ def record_confirmed_activity(*, business, membership_id, actor_id, reference,
         return existing, False
     if active_rule.min_purchase_cents and (purchase_cents or 0) < active_rule.min_purchase_cents:
         invalid('El importe de la compra no alcanza el minimo de la regla vigente.')
+    location = None
+    location_snapshot = {}
+    if loc_uuid is not None:
+        location = get_object_or_404(BusinessLocation, pk=loc_uuid, business=business)
+        if not location.active:
+            invalid('La sede seleccionada se encuentra pausada.')
+        location_snapshot = {
+            'id': str(location.id),
+            'name': location.name,
+            'address': location.address,
+            'city': location.city,
+        }
     member = get_object_or_404(BusinessMembership.objects.select_for_update(),
                                pk=member_id, business=business)
     card = None
@@ -252,10 +268,12 @@ def record_confirmed_activity(*, business, membership_id, actor_id, reference,
         event_type='purchase', points_delta=points,
         metadata={'reference': reference, 'stamps_awarded': stamps, 'rule_version': rule_version,
                   'stamp_card_id': str(card.id) if card else None, 'reason': reason.strip(),
-                  'purchase_cents': purchase_cents})
+                  'purchase_cents': purchase_cents,
+                  **({'location': location_snapshot} if location_snapshot else {})})
     receipt = ActivityReceipt.objects.create(business=business, customer_id=member.customer_id,
         event=event, reference=reference, fingerprint=fingerprint, actor_id=actor_id,
-        points_awarded=points, stamps_awarded=stamps, card=card, rule_version=rule_version)
+        points_awarded=points, stamps_awarded=stamps, card=card, rule_version=rule_version,
+        location=location, location_snapshot=location_snapshot)
     audit_success(actor_id, business.id)
     return receipt, True
 
@@ -264,6 +282,7 @@ def activity_result(receipt):
     return {'id': str(receipt.id), 'eventId': str(receipt.event_id),
             'pointsAwarded': receipt.points_awarded, 'stampsAwarded': receipt.stamps_awarded,
             'ruleVersion': receipt.rule_version,
+            'locationSnapshot': receipt.location_snapshot or None,
             'reversed': bool(receipt.reversed_at),
             'appliedAt': receipt.created_at.isoformat()}
 

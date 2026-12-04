@@ -1,6 +1,7 @@
 """Versioned domain contracts. /api/legacy routes remain in loyalty.urls."""
 from django.urls import path
-from .v1_api import (MyProfileView, BusinessCatalogView, MyMembershipsView,
+from .v1_api import (MyProfileView, BusinessCatalogView, BusinessLocationsView,
+    BusinessPreviewView, BusinessLogoUploadView, MyMembershipsView,
     MerchantMembershipsView, MyPointsView, MerchantPointsView,
     MyStampCardsView, MerchantStampCardsView, IdentityIssueView,
     IdentityVerifyView, PlanCatalogView, BusinessPlanView, PlatformOverviewView,
@@ -25,6 +26,10 @@ urlpatterns=[
     path('me/account/deletion-check/',AccountDeletionCheckView.as_view()),
     path('businesses/',BusinessCatalogView.as_view()),
     path('businesses/<uuid:business_id>/',BusinessCatalogView.as_view()),
+    path('businesses/<uuid:business_id>/locations/',BusinessLocationsView.as_view()),
+    path('businesses/<uuid:business_id>/locations/<uuid:location_id>/',BusinessLocationsView.as_view()),
+    path('businesses/<uuid:business_id>/preview/',BusinessPreviewView.as_view()),
+    path('businesses/<uuid:business_id>/logo/',BusinessLogoUploadView.as_view()),
     path('businesses/<uuid:business_id>/award-rules/',BusinessAwardRulesView.as_view()),
     path('businesses/<uuid:business_id>/activities/<uuid:receipt_id>/reverse/',ReverseActivityView.as_view()),
     path('businesses/<uuid:business_id>/memberships/',MerchantMembershipsView.as_view()),

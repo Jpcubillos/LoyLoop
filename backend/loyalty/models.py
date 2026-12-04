@@ -4,7 +4,7 @@ from django.db import models
 from django.contrib.postgres.functions import RandomUUID, TransactionNow
 from django.db.models import Q
 from django.db.models.functions import Lower, Trim
-from django.utils import timezone
+from django.utils import timezone as dj_timezone
 
 class SupabaseAuthUser(models.Model):
     id = models.UUIDField(primary_key=True)
@@ -26,8 +26,11 @@ class Business(models.Model):
     at_risk_days = models.IntegerField(default=90, db_default=90)
     inactive_days = models.IntegerField(default=180, db_default=180)
     mfa_required = models.BooleanField(default=False, db_default=False)
+    is_published = models.BooleanField(default=True, db_default=True)
+    timezone = models.CharField(max_length=64, default='America/Bogota', db_default='America/Bogota')
+    opening_hours = models.JSONField(default=dict, db_default={})
     owner_user = models.ForeignKey('SupabaseAuthUser', on_delete=models.SET_NULL, db_column='owner_user_id', null=True, blank=True)
-    created_at = models.DateTimeField(default=timezone.now, db_default=TransactionNow())
+    created_at = models.DateTimeField(default=dj_timezone.now, db_default=TransactionNow())
     class Meta:
         db_table = 'businesses'
         constraints = [
@@ -45,7 +48,13 @@ class BusinessLocation(models.Model):
     name = models.CharField(max_length=160)
     address = models.CharField(max_length=300)
     city = models.CharField(max_length=120, blank=True)
+    latitude = models.FloatField(null=True, blank=True)
+    longitude = models.FloatField(null=True, blank=True)
+    opening_hours = models.JSONField(default=dict, db_default={})
+    timezone = models.CharField(max_length=64, default='America/Bogota', db_default='America/Bogota')
+    is_primary = models.BooleanField(default=False, db_default=False)
     active = models.BooleanField(default=True, db_default=True)
+    updated_at = models.DateTimeField(default=dj_timezone.now, db_default=TransactionNow())
 
     class Meta:
         db_table = 'business_locations'
@@ -53,6 +62,19 @@ class BusinessLocation(models.Model):
         constraints = [
             models.UniqueConstraint(fields=['business', 'name', 'address', 'city'],
                                     name='business_location_details_uk'),
+            models.CheckConstraint(
+                condition=Q(latitude__isnull=True) | (Q(latitude__gte=-90.0) & Q(latitude__lte=90.0)),
+                name='business_location_lat_range_ck',
+            ),
+            models.CheckConstraint(
+                condition=Q(longitude__isnull=True) | (Q(longitude__gte=-180.0) & Q(longitude__lte=180.0)),
+                name='business_location_lon_range_ck',
+            ),
+            models.CheckConstraint(
+                condition=(Q(latitude__isnull=True) & Q(longitude__isnull=True))
+                | (Q(latitude__isnull=False) & Q(longitude__isnull=False)),
+                name='business_location_coords_pair_ck',
+            ),
         ]
 
 
@@ -62,7 +84,7 @@ class CustomerProfile(models.Model):
     phone = models.TextField(null=True, blank=True, unique=True)
     email = models.TextField(null=True, blank=True, unique=True)
     wallet_address = models.TextField(null=True, blank=True, unique=True)
-    created_at = models.DateTimeField(default=timezone.now, db_default=TransactionNow())
+    created_at = models.DateTimeField(default=dj_timezone.now, db_default=TransactionNow())
     class Meta:
         db_table = 'customer_profiles'
         constraints = [
@@ -80,7 +102,7 @@ class AppUser(models.Model):
     business_role = models.TextField(null=True, blank=True)
     customer_segment = models.TextField(null=True, blank=True)
     active = models.BooleanField(default=True, db_default=True)
-    created_at = models.DateTimeField(default=timezone.now, db_default=TransactionNow())
+    created_at = models.DateTimeField(default=dj_timezone.now, db_default=TransactionNow())
     class Meta:
         db_table = 'app_users'
         constraints = [
@@ -103,7 +125,7 @@ class BusinessLead(models.Model):
     category = models.TextField(null=True, blank=True)
     message = models.TextField(null=True, blank=True)
     status = models.TextField(default='new', db_default='new')
-    created_at = models.DateTimeField(default=timezone.now, db_default=TransactionNow())
+    created_at = models.DateTimeField(default=dj_timezone.now, db_default=TransactionNow())
     business = models.OneToOneField('Business', on_delete=models.PROTECT, null=True, blank=True, db_column='business_id')
     class Meta:
         db_table = 'business_leads'
@@ -121,7 +143,7 @@ class BusinessMembership(models.Model):
     points_balance = models.IntegerField(default=0, db_default=0)
     credit_balance_cents = models.IntegerField(default=0, db_default=0)
     tier = models.TextField(default='Nuevo', db_default='Nuevo')
-    joined_at = models.DateTimeField(default=timezone.now, db_default=TransactionNow())
+    joined_at = models.DateTimeField(default=dj_timezone.now, db_default=TransactionNow())
     class Meta:
         db_table = 'business_memberships'
         constraints = [
@@ -145,7 +167,7 @@ class Reward(models.Model):
     credit_amount_cents = models.IntegerField(null=True, blank=True)
     audience_segment = models.TextField(default='active', db_default='active')
     active = models.BooleanField(default=True, db_default=True)
-    created_at = models.DateTimeField(default=timezone.now, db_default=TransactionNow())
+    created_at = models.DateTimeField(default=dj_timezone.now, db_default=TransactionNow())
     class Meta:
         db_table = 'rewards'
         constraints = [
@@ -171,7 +193,7 @@ class Mission(models.Model):
     starts_at = models.DateTimeField(null=True, blank=True)
     ends_at = models.DateTimeField(null=True, blank=True)
     active = models.BooleanField(default=True, db_default=True)
-    created_at = models.DateTimeField(default=timezone.now, db_default=TransactionNow())
+    created_at = models.DateTimeField(default=dj_timezone.now, db_default=TransactionNow())
     class Meta:
         db_table = 'missions'
         constraints = [
@@ -200,7 +222,7 @@ class Campaign(models.Model):
     starts_at = models.DateTimeField(null=True, blank=True)
     ends_at = models.DateTimeField(null=True, blank=True)
     active = models.BooleanField(default=True, db_default=True)
-    created_at = models.DateTimeField(default=timezone.now, db_default=TransactionNow())
+    created_at = models.DateTimeField(default=dj_timezone.now, db_default=TransactionNow())
     class Meta:
         db_table = 'campaigns'
         constraints = [
@@ -221,7 +243,7 @@ class CustomerMission(models.Model):
     customer = models.ForeignKey('CustomerProfile', on_delete=models.CASCADE, db_column='customer_id')
     progress = models.IntegerField(default=0, db_default=0)
     completed_at = models.DateTimeField(null=True, blank=True)
-    updated_at = models.DateTimeField(default=timezone.now, db_default=TransactionNow())
+    updated_at = models.DateTimeField(default=dj_timezone.now, db_default=TransactionNow())
     class Meta:
         db_table = 'customer_missions'
         constraints = [
@@ -237,7 +259,7 @@ class StampCard(models.Model):
     current_stamps = models.IntegerField(default=0, db_default=0)
     required_stamps = models.IntegerField(default=10, db_default=10)
     active = models.BooleanField(default=True, db_default=True)
-    updated_at = models.DateTimeField(default=timezone.now, db_default=TransactionNow())
+    updated_at = models.DateTimeField(default=dj_timezone.now, db_default=TransactionNow())
     class Meta:
         db_table = 'stamp_cards'
         constraints = [
@@ -254,7 +276,7 @@ class LoyaltyEvent(models.Model):
     points_delta = models.IntegerField(default=0, db_default=0)
     credit_delta_cents = models.IntegerField(default=0, db_default=0)
     metadata = models.JSONField(default=dict, db_default={})
-    created_at = models.DateTimeField(default=timezone.now, db_default=TransactionNow())
+    created_at = models.DateTimeField(default=dj_timezone.now, db_default=TransactionNow())
     class Meta:
         db_table = 'loyalty_events'
         constraints = [
@@ -277,8 +299,10 @@ class ClaimRequest(models.Model):
     manual_code_hash = models.CharField(max_length=64, unique=True, null=True, blank=True)
     idempotency_key = models.CharField(max_length=120, null=True, blank=True)
     request_fingerprint = models.CharField(max_length=64, null=True, blank=True)
+    location = models.ForeignKey('BusinessLocation', null=True, blank=True, on_delete=models.SET_NULL, related_name='+')
+    location_snapshot = models.JSONField(default=dict, db_default={})
     approved_at = models.DateTimeField(null=True, blank=True)
-    created_at = models.DateTimeField(default=timezone.now, db_default=TransactionNow())
+    created_at = models.DateTimeField(default=dj_timezone.now, db_default=TransactionNow())
     class Meta:
         db_table = 'claim_requests'
         constraints = [
@@ -297,7 +321,7 @@ class CampaignRedemption(models.Model):
     business = models.ForeignKey('Business', on_delete=models.CASCADE, db_column='business_id')
     customer = models.ForeignKey('CustomerProfile', on_delete=models.CASCADE, db_column='customer_id')
     claim_request = models.ForeignKey('ClaimRequest', on_delete=models.SET_NULL, db_column='claim_request_id', null=True, blank=True)
-    redeemed_at = models.DateTimeField(default=timezone.now, db_default=TransactionNow())
+    redeemed_at = models.DateTimeField(default=dj_timezone.now, db_default=TransactionNow())
     class Meta:
         db_table = 'campaign_redemptions'
         indexes = [models.Index(fields=['customer'], name='redemptions_customer_idx')]
@@ -313,7 +337,7 @@ class PlatformBusinessApprover(models.Model):
 class CustomerIdentity(models.Model):
     auth_user = models.OneToOneField('SupabaseAuthUser', on_delete=models.CASCADE, primary_key=True, db_column='auth_user_id')
     customer = models.OneToOneField('CustomerProfile', on_delete=models.CASCADE, db_column='customer_id')
-    created_at = models.DateTimeField(default=timezone.now, db_default=TransactionNow())
+    created_at = models.DateTimeField(default=dj_timezone.now, db_default=TransactionNow())
     class Meta:
         db_table = 'customer_identities'
 
@@ -325,6 +349,8 @@ class ActivityReceipt(models.Model):
     customer = models.ForeignKey('CustomerProfile', on_delete=models.CASCADE)
     event = models.OneToOneField('LoyaltyEvent', on_delete=models.CASCADE)
     card = models.ForeignKey('StampCard', null=True, blank=True, on_delete=models.SET_NULL)
+    location = models.ForeignKey('BusinessLocation', null=True, blank=True, on_delete=models.SET_NULL, related_name='+')
+    location_snapshot = models.JSONField(default=dict, db_default={})
     reference = models.CharField(max_length=120)
     fingerprint = models.CharField(max_length=64)
     actor_id = models.UUIDField()
@@ -334,7 +360,7 @@ class ActivityReceipt(models.Model):
     reversed_at = models.DateTimeField(null=True, blank=True)
     reversed_by = models.UUIDField(null=True, blank=True)
     reversal_reason = models.TextField(null=True, blank=True)
-    created_at = models.DateTimeField(default=timezone.now, db_default=TransactionNow())
+    created_at = models.DateTimeField(default=dj_timezone.now, db_default=TransactionNow())
 
     class Meta:
         db_table = 'activity_receipts'
@@ -354,7 +380,7 @@ class IdentityChallenge(models.Model):
     expires_at = models.DateTimeField()
     consumed_at = models.DateTimeField(null=True, blank=True)
     consumed_by = models.UUIDField(null=True, blank=True)
-    created_at = models.DateTimeField(default=timezone.now, db_default=TransactionNow())
+    created_at = models.DateTimeField(default=dj_timezone.now, db_default=TransactionNow())
 
     class Meta:
         db_table = 'identity_challenges'
@@ -367,7 +393,7 @@ class StampCompletion(models.Model):
     claim = models.OneToOneField('ClaimRequest', on_delete=models.CASCADE)
     cycle_number = models.PositiveIntegerField()
     confirmed_by = models.UUIDField()
-    created_at = models.DateTimeField(default=timezone.now, db_default=TransactionNow())
+    created_at = models.DateTimeField(default=dj_timezone.now, db_default=TransactionNow())
 
     class Meta:
         db_table = 'stamp_completions'
@@ -380,7 +406,7 @@ class BusinessPlanAssignment(models.Model):
     plan_code = models.CharField(max_length=16, choices=[(p, p) for p in ('STARTER', 'GROWTH', 'PRO')])
     status = models.CharField(max_length=16, choices=[(p,p) for p in ('trial','active','suspended','cancelled')])
     updated_by = models.UUIDField()
-    updated_at = models.DateTimeField(default=timezone.now, db_default=TransactionNow())
+    updated_at = models.DateTimeField(default=dj_timezone.now, db_default=TransactionNow())
 
     class Meta:
         db_table = 'business_plan_assignments'
@@ -393,7 +419,7 @@ class RewardRedemption(models.Model):
     business = models.ForeignKey('Business', on_delete=models.CASCADE)
     customer = models.ForeignKey('CustomerProfile', on_delete=models.CASCADE)
     confirmed_by = models.UUIDField()
-    created_at = models.DateTimeField(default=timezone.now, db_default=TransactionNow())
+    created_at = models.DateTimeField(default=dj_timezone.now, db_default=TransactionNow())
 
     class Meta:
         db_table = 'reward_redemptions'
@@ -408,9 +434,9 @@ class BusinessAwardRule(models.Model):
     stamps_enabled = models.BooleanField(default=True, db_default=True)
     min_purchase_cents = models.PositiveIntegerField(default=0, db_default=0)
     version = models.PositiveIntegerField(default=1, db_default=1)
-    effective_from = models.DateTimeField(default=timezone.now, db_default=TransactionNow())
+    effective_from = models.DateTimeField(default=dj_timezone.now, db_default=TransactionNow())
     active = models.BooleanField(default=True, db_default=True)
-    created_at = models.DateTimeField(default=timezone.now, db_default=TransactionNow())
+    created_at = models.DateTimeField(default=dj_timezone.now, db_default=TransactionNow())
 
     class Meta:
         db_table = 'business_award_rules'
@@ -426,7 +452,7 @@ class RevokedSession(models.Model):
     session_id = models.UUIDField(primary_key=True)
     auth_user_id = models.UUIDField(db_index=True)
     reason = models.CharField(max_length=32, default='logout', db_default='logout')
-    revoked_at = models.DateTimeField(default=timezone.now, db_default=TransactionNow())
+    revoked_at = models.DateTimeField(default=dj_timezone.now, db_default=TransactionNow())
     expires_at = models.DateTimeField(db_index=True)
 
     class Meta:
@@ -437,7 +463,7 @@ class UserSessionCutoff(models.Model):
     auth_user_id = models.UUIDField(primary_key=True)
     revoked_before = models.DateTimeField()
     reason = models.CharField(max_length=32, default='global_logout', db_default='global_logout')
-    updated_at = models.DateTimeField(default=timezone.now, db_default=TransactionNow())
+    updated_at = models.DateTimeField(default=dj_timezone.now, db_default=TransactionNow())
 
     class Meta:
         db_table = 'user_session_cutoffs'

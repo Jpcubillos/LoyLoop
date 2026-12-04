@@ -18,6 +18,16 @@ from .cutover import require_domain
 from .domain_services import (invalid, strict, record_confirmed_activity,
     activity_result, issue_identification, consume_identification, audit_success,
     get_active_award_rule, set_business_award_rule, reverse_confirmed_activity)
+from .location_validators import (
+    BUSINESS_CATEGORIES,
+    build_maps_url,
+    normalize_category,
+    validate_coordinates,
+    validate_image_upload,
+    validate_logo_url,
+    validate_opening_hours,
+    validate_timezone,
+)
 from .models import (ActivityReceipt, Business, BusinessLocation, BusinessMembership,
     BusinessPlanAssignment, CustomerProfile, IdentityChallenge, LoyaltyEvent,
     PlatformBusinessApprover, StampCard, StampCompletion, BusinessAwardRule)
@@ -65,31 +75,82 @@ class MyProfileView(DomainView):
         return self.get(request)
 
 
+def _serialize_location(loc):
+    return {
+        'id': str(loc.id),
+        'name': loc.name,
+        'address': loc.address,
+        'city': loc.city,
+        'latitude': loc.latitude,
+        'longitude': loc.longitude,
+        'opening_hours': loc.opening_hours or {},
+        'timezone': loc.timezone or 'America/Bogota',
+        'is_primary': bool(loc.is_primary),
+        'active': bool(loc.active),
+        'maps_url': build_maps_url(
+            address=loc.address,
+            city=loc.city,
+            latitude=loc.latitude,
+            longitude=loc.longitude,
+        ),
+        'updated_at': loc.updated_at.isoformat() if loc.updated_at else None,
+    }
+
+
 class BusinessCatalogView(DomainView):
     def get(self, request, business_id=None):
         fields = ('id', 'slug', 'name', 'category', 'description', 'address', 'city', 'logo_url',
-                  'vip_purchase_threshold', 'at_risk_days', 'inactive_days')
+                  'vip_purchase_threshold', 'at_risk_days', 'inactive_days',
+                  'is_published', 'timezone', 'opening_hours')
         if business_id:
             business = get_object_or_404(Business, pk=business_id)
             plan = BusinessPlanAssignment.objects.filter(business_id=business.id).first()
             data = {field: str(getattr(business,field)) if field=='id'
                     else getattr(business,field) for field in fields}
             data['status'] = plan.status if plan else ('active' if business.owner_user_id else 'trial')
-            data['locations'] = list(business.locations.values('id', 'name', 'address', 'city', 'active'))
+            data['maps_url'] = build_maps_url(address=business.address, city=business.city)
+            data['locations'] = [_serialize_location(loc) for loc in business.locations.all()]
+            data['available_categories'] = list(BUSINESS_CATEGORIES)
             return Response(data)
         return Response([{'id':str(item['id']),**{k:v for k,v in item.items() if k!='id'}}
-                         for item in Business.objects.order_by('name','id').values(*fields)[:100]])
+                         for item in Business.objects.filter(is_published=True).order_by('name','id').values(*fields)[:100]])
 
     def patch(self, request, business_id):
         business = business_for(request.user, business_id, {'owner'})
-        allowed = {'name', 'category', 'description', 'address', 'city', 'logo_url', 'locations'}
+        allowed = {'name', 'category', 'description', 'address', 'city', 'logo_url',
+                   'is_published', 'timezone', 'opening_hours', 'locations'}
         strict(request.data, allowed)
 
         class LocationSerializer(serializers.Serializer):
+            id = serializers.UUIDField(required=False)
             name = serializers.CharField(max_length=160)
             address = serializers.CharField(max_length=300)
             city = serializers.CharField(max_length=120, allow_blank=True, default='')
+            latitude = serializers.FloatField(required=False, allow_null=True)
+            longitude = serializers.FloatField(required=False, allow_null=True)
+            opening_hours = serializers.DictField(required=False)
+            timezone = serializers.CharField(max_length=64, required=False)
+            is_primary = serializers.BooleanField(required=False, default=False)
             active = serializers.BooleanField(default=True)
+
+            def validate(self, attrs):
+                name = attrs.get('name', '').strip()
+                address = attrs.get('address', '').strip()
+                if not name:
+                    invalid('El nombre de la sede es obligatorio.')
+                if not address:
+                    invalid('La direccion de la sede es obligatoria.')
+                attrs['name'] = name
+                attrs['address'] = address
+                attrs['city'] = attrs.get('city', '').strip()
+                lat, lon = validate_coordinates(attrs.get('latitude'), attrs.get('longitude'))
+                attrs['latitude'] = lat
+                attrs['longitude'] = lon
+                if 'opening_hours' in attrs:
+                    attrs['opening_hours'] = validate_opening_hours(attrs['opening_hours'])
+                if 'timezone' in attrs:
+                    attrs['timezone'] = validate_timezone(attrs['timezone'])
+                return attrs
 
         class BusinessUpdateSerializer(serializers.Serializer):
             locations = LocationSerializer(many=True, required=False, max_length=30)
@@ -99,13 +160,15 @@ class BusinessCatalogView(DomainView):
                     invalid('Las sedes no pueden estar duplicadas.')
                 return value
 
-
             name = serializers.CharField(max_length=160, required=False)
             category = serializers.CharField(max_length=120, required=False)
             description = serializers.CharField(max_length=3000, required=False, allow_blank=True, allow_null=True)
             address = serializers.CharField(max_length=300, required=False, allow_blank=True, allow_null=True)
             city = serializers.CharField(max_length=120, required=False, allow_blank=True, allow_null=True)
             logo_url = serializers.CharField(max_length=500, required=False, allow_blank=True, allow_null=True)
+            is_published = serializers.BooleanField(required=False)
+            timezone = serializers.CharField(max_length=64, required=False)
+            opening_hours = serializers.DictField(required=False)
 
             def validate_name(self, value):
                 if value is not None and not value.strip():
@@ -113,9 +176,16 @@ class BusinessCatalogView(DomainView):
                 return value.strip() if value else value
 
             def validate_category(self, value):
-                if value is not None and not value.strip():
-                    invalid('La categoria no puede estar vacia.')
-                return value.strip() if value else value
+                return normalize_category(value)
+
+            def validate_logo_url(self, value):
+                return validate_logo_url(value)
+
+            def validate_timezone(self, value):
+                return validate_timezone(value)
+
+            def validate_opening_hours(self, value):
+                return validate_opening_hours(value)
 
         serializer = BusinessUpdateSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
@@ -134,12 +204,218 @@ class BusinessCatalogView(DomainView):
                 keep = []
                 for location in locations:
                     details = dict(location)
+                    loc_id = details.pop('id', None)
                     active = details.pop('active')
-                    row, _ = BusinessLocation.objects.update_or_create(business=b, **details, defaults={'active': active})
+                    if loc_id:
+                        row = get_object_or_404(BusinessLocation.objects.select_for_update(), pk=loc_id, business=b)
+                        for key, val in details.items():
+                            setattr(row, key, val)
+                        row.active = active
+                        row.updated_at = timezone.now()
+                        row.save()
+                    else:
+                        row, created = BusinessLocation.objects.update_or_create(
+                            business=b,
+                            name=details['name'],
+                            address=details['address'],
+                            city=details['city'],
+                            defaults={
+                                'active': active,
+                                'latitude': details.get('latitude'),
+                                'longitude': details.get('longitude'),
+                                'opening_hours': details.get('opening_hours', {}),
+                                'timezone': details.get('timezone', b.timezone or 'America/Bogota'),
+                                'is_primary': details.get('is_primary', False),
+                                'updated_at': timezone.now(),
+                            },
+                        )
                     keep.append(row.pk)
-                b.locations.exclude(pk__in=keep).delete()
+                # Preserve historical locations and transactions: logical pause instead of delete.
+                b.locations.exclude(pk__in=keep).update(active=False, updated_at=timezone.now())
             audit_success(request.user.id, b.id)
             return self.get(request, business_id=b.id)
+
+
+class BusinessLocationsView(DomainView):
+    def get(self, request, business_id, location_id=None):
+        business = business_for(request.user, business_id, {'owner', 'manager', 'cashier'})
+        if location_id:
+            loc = get_object_or_404(BusinessLocation, pk=location_id, business=business)
+            return Response(_serialize_location(loc))
+        return Response([_serialize_location(loc) for loc in business.locations.all()[:100]])
+
+    def post(self, request, business_id, location_id=None):
+        if location_id:
+            raise MethodNotAllowed('POST')
+        business = business_for(request.user, business_id, {'owner'})
+        allowed = {'name', 'address', 'city', 'latitude', 'longitude', 'opening_hours', 'timezone', 'is_primary', 'active'}
+        strict(request.data, allowed)
+
+        name = str(request.data.get('name') or '').strip()
+        address = str(request.data.get('address') or '').strip()
+        city = str(request.data.get('city') or '').strip()
+        if not name or len(name) > 160:
+            invalid('El nombre de la sede debe tener entre 1 y 160 caracteres.')
+        if not address or len(address) > 300:
+            invalid('La direccion de la sede debe tener entre 1 y 300 caracteres.')
+        if len(city) > 120:
+            invalid('La ciudad no puede superar 120 caracteres.')
+
+        lat, lon = validate_coordinates(request.data.get('latitude'), request.data.get('longitude'))
+        hours = validate_opening_hours(request.data.get('opening_hours', {}))
+        tz = validate_timezone(request.data.get('timezone') or business.timezone or 'America/Bogota')
+        is_primary = bool(request.data.get('is_primary', False))
+        active = bool(request.data.get('active', True))
+
+        with transaction.atomic():
+            Business.objects.select_for_update().get(pk=business.pk)
+            if BusinessLocation.objects.filter(business=business, name=name, address=address, city=city).exists():
+                from .domain_services import Conflict
+                raise Conflict('Ya existe una sede con ese nombre, direccion y ciudad.')
+            if is_primary:
+                BusinessLocation.objects.filter(business=business, is_primary=True).update(is_primary=False)
+            loc = BusinessLocation.objects.create(
+                business=business,
+                name=name,
+                address=address,
+                city=city,
+                latitude=lat,
+                longitude=lon,
+                opening_hours=hours,
+                timezone=tz,
+                is_primary=is_primary,
+                active=active,
+                updated_at=timezone.now(),
+            )
+            audit_success(request.user.id, business.id)
+        return Response(_serialize_location(loc), status=201)
+
+    def patch(self, request, business_id, location_id=None):
+        if not location_id:
+            raise MethodNotAllowed('PATCH')
+        business = business_for(request.user, business_id, {'owner'})
+        allowed = {'name', 'address', 'city', 'latitude', 'longitude', 'opening_hours', 'timezone', 'is_primary', 'active', 'expected_updated_at'}
+        strict(request.data, allowed)
+
+        with transaction.atomic():
+            loc = get_object_or_404(BusinessLocation.objects.select_for_update(), pk=location_id, business=business)
+            expected = request.data.get('expected_updated_at')
+            if expected is not None and loc.updated_at and loc.updated_at.isoformat() != str(expected):
+                from .domain_services import Conflict
+                raise Conflict('La sede fue modificada por otra sesion. Recarga antes de guardar.')
+
+            new_name = str(request.data['name']).strip() if 'name' in request.data else loc.name
+            new_address = str(request.data['address']).strip() if 'address' in request.data else loc.address
+            new_city = str(request.data.get('city') or '').strip() if 'city' in request.data else loc.city
+            if not new_name or len(new_name) > 160:
+                invalid('El nombre de la sede debe tener entre 1 y 160 caracteres.')
+            if not new_address or len(new_address) > 300:
+                invalid('La direccion de la sede debe tener entre 1 y 300 caracteres.')
+            if len(new_city) > 120:
+                invalid('La ciudad no puede superar 120 caracteres.')
+
+            if 'latitude' in request.data or 'longitude' in request.data:
+                lat_in = request.data.get('latitude') if 'latitude' in request.data else loc.latitude
+                lon_in = request.data.get('longitude') if 'longitude' in request.data else loc.longitude
+                lat, lon = validate_coordinates(lat_in, lon_in)
+                loc.latitude = lat
+                loc.longitude = lon
+            if 'opening_hours' in request.data:
+                loc.opening_hours = validate_opening_hours(request.data.get('opening_hours'))
+            if 'timezone' in request.data:
+                loc.timezone = validate_timezone(request.data.get('timezone'))
+            if 'is_primary' in request.data:
+                is_primary = bool(request.data.get('is_primary'))
+                if is_primary:
+                    BusinessLocation.objects.filter(business=business, is_primary=True).exclude(pk=loc.pk).update(is_primary=False)
+                loc.is_primary = is_primary
+            if 'active' in request.data:
+                loc.active = bool(request.data.get('active'))
+
+            if BusinessLocation.objects.filter(business=business, name=new_name, address=new_address, city=new_city).exclude(pk=loc.pk).exists():
+                from .domain_services import Conflict
+                raise Conflict('Ya existe otra sede con esos datos.')
+
+            loc.name = new_name
+            loc.address = new_address
+            loc.city = new_city
+            loc.updated_at = timezone.now()
+            loc.save()
+            audit_success(request.user.id, business.id)
+        return Response(_serialize_location(loc), status=200)
+
+
+class BusinessPreviewView(DomainView):
+    def post(self, request, business_id):
+        business = business_for(request.user, business_id, {'owner', 'manager'})
+        allowed = {'name', 'category', 'description', 'address', 'city', 'logo_url', 'timezone', 'opening_hours'}
+        strict(request.data, allowed)
+
+        name = str(request.data.get('name') or business.name).strip()
+        if not name:
+            invalid('El nombre del comercio no puede estar vacio.')
+        category = normalize_category(request.data['category']) if 'category' in request.data else business.category
+        description = str(request.data.get('description') if 'description' in request.data else (business.description or '')).strip()
+        address = str(request.data.get('address') if 'address' in request.data else (business.address or '')).strip()
+        city = str(request.data.get('city') if 'city' in request.data else (business.city or '')).strip()
+        logo_url = validate_logo_url(request.data['logo_url']) if 'logo_url' in request.data else business.logo_url
+        tz = validate_timezone(request.data['timezone']) if 'timezone' in request.data else (business.timezone or 'America/Bogota')
+        hours = validate_opening_hours(request.data['opening_hours']) if 'opening_hours' in request.data else (business.opening_hours or {})
+
+        sedes = [_serialize_location(loc) for loc in business.locations.filter(active=True)]
+        if address:
+            sedes = [{
+                'id': str(business.id),
+                'name': 'Sede principal',
+                'address': address,
+                'city': city,
+                'latitude': None,
+                'longitude': None,
+                'opening_hours': hours,
+                'timezone': tz,
+                'is_primary': True,
+                'active': True,
+                'maps_url': build_maps_url(address=address, city=city),
+            }] + sedes
+
+        return Response({
+            'previewOnly': True,
+            'isPublished': bool(business.is_published),
+            'business': {
+                'id': str(business.id),
+                'slug': business.slug,
+                'name': name,
+                'category': category,
+                'description': description,
+                'address': address,
+                'city': city,
+                'logo_url': logo_url,
+                'timezone': tz,
+                'opening_hours': hours,
+                'maps_url': build_maps_url(address=address, city=city),
+                'sedes': sedes,
+            },
+        }, status=200)
+
+
+class BusinessLogoUploadView(DomainView):
+    def post(self, request, business_id):
+        import base64
+        business = business_for(request.user, business_id, {'owner'})
+        strict(request.data, ['filename', 'contentType', 'dataBase64'])
+        raw_b64 = request.data.get('dataBase64')
+        if not isinstance(raw_b64, str) or not raw_b64.strip():
+            invalid('Archivo de imagen requerido.')
+        try:
+            raw_bytes = base64.b64decode(raw_b64.strip(), validate=True)
+        except Exception:
+            invalid('Contenido de imagen codificado no valido.')
+        result = validate_image_upload(
+            filename=request.data.get('filename', ''),
+            content_type=request.data.get('contentType', ''),
+            data_bytes=raw_bytes,
+        )
+        return Response({'ok': True, 'validated': True, 'businessId': str(business.id), **result}, status=200)
 
 
 class MyMembershipsView(DomainView):
@@ -178,13 +454,14 @@ class MerchantPointsView(DomainView):
         # Tenant/role authorization must precede payload parsing and validation.
         # Unauthorized customers receive 403 even if the body is incomplete.
         business = business_for(request.user, business_id, {'owner','manager','cashier'})
-        strict(request.data, ['membershipId','pointsAwarded','stampsAdded','stampCardId','reason','purchaseCents'])
+        strict(request.data, ['membershipId','pointsAwarded','stampsAdded','stampCardId','reason','purchaseCents','locationId'])
         class Activity(serializers.Serializer):
             membershipId = serializers.UUIDField()
             pointsAwarded = serializers.IntegerField(min_value=0, max_value=100000, required=False, allow_null=True)
             stampsAdded = serializers.IntegerField(min_value=0, max_value=20, required=False, allow_null=True)
             purchaseCents = serializers.IntegerField(min_value=0, max_value=2147483647, required=False)
             stampCardId = serializers.UUIDField(required=False, allow_null=True)
+            locationId = serializers.UUIDField(required=False, allow_null=True)
             reason = serializers.CharField(min_length=5, max_length=200, trim_whitespace=True)
         serializer = Activity(data=request.data)
         serializer.is_valid(raise_exception=True)
@@ -196,7 +473,8 @@ class MerchantPointsView(DomainView):
             membership_id=value['membershipId'], actor_id=request.user.id, reference=key,
             points=value.get('pointsAwarded'), stamps=value.get('stampsAdded'),
             card_id=value.get('stampCardId'), reason=value['reason'],
-            purchase_cents=value.get('purchaseCents'))
+            purchase_cents=value.get('purchaseCents'),
+            location_id=value.get('locationId'))
         return Response(activity_result(receipt), status=201 if created else 200)
 
     def get(self, request, business_id):
@@ -205,6 +483,7 @@ class MerchantPointsView(DomainView):
         return Response([{'id': str(row.id), 'membershipCustomerId': str(row.customer_id),
                           'pointsAwarded': row.points_awarded, 'stampsAwarded': row.stamps_awarded,
                           'ruleVersion': row.rule_version,
+                          'locationSnapshot': row.location_snapshot or None,
                           'reversed': bool(row.reversed_at),
                           'reversedAt': row.reversed_at.isoformat() if row.reversed_at else None,
                           'reversalReason': row.reversal_reason,

@@ -64,6 +64,9 @@ export type BusinessDetail = BusinessSummary & {
     address: string;
     hours?: string;
     distance?: number;
+    latitude?: number | null;
+    longitude?: number | null;
+    mapsUrl?: string | null;
   }[];
 };
 export type UserProfile = {
@@ -585,9 +588,27 @@ export async function getBusinessDetail(slug: string): Promise<BusinessDetail> {
               : 0,
         };
       }),
-    locations: result.business?.sedes ?? (business.address
+    locations: (result.business?.sedes ?? (business.address
       ? [{ id: business.id, name: "Sede principal", address: business.address }]
-      : []),
+      : [])).map((sede) => {
+      const openingHours = (sede as { opening_hours?: Record<string, { closed?: boolean; ranges?: { open: string; close: string }[] }> }).opening_hours;
+      const hoursText = openingHours
+        ? Object.entries(openingHours)
+            .filter(([, entry]) => !entry?.closed && entry?.ranges?.length)
+            .slice(0, 2)
+            .map(([day, entry]) => `${day} ${entry.ranges?.[0]?.open}-${entry.ranges?.[0]?.close}`)
+            .join(" · ")
+        : undefined;
+      return {
+        id: sede.id,
+        name: sede.name,
+        address: sede.city ? `${sede.address}, ${sede.city}` : sede.address,
+        hours: hoursText || undefined,
+        latitude: (sede as { latitude?: number | null }).latitude ?? null,
+        longitude: (sede as { longitude?: number | null }).longitude ?? null,
+        mapsUrl: (sede as { maps_url?: string | null }).maps_url ?? null,
+      };
+    }),
   };
 }
 export async function getRewards(): Promise<Offer[]> {

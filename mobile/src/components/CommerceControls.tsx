@@ -115,11 +115,15 @@ export function Locations({
   locations: BusinessDetail["locations"];
 }) {
   const [error, setError] = useState("");
-  async function navigate(address: string) {
+  async function navigate(location: BusinessDetail["locations"][number]) {
     try {
-      await Linking.openURL(
-        `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(address)}`,
-      );
+      const target =
+        location.mapsUrl && location.mapsUrl.startsWith("https://www.google.com/maps/")
+          ? location.mapsUrl
+          : location.latitude != null && location.longitude != null
+            ? `https://www.google.com/maps/search/?api=1&query=${location.latitude},${location.longitude}`
+            : `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(location.address)}`;
+      await Linking.openURL(target);
     } catch {
       setError("No pudimos abrir el mapa. Inténtalo de nuevo.");
     }
@@ -179,7 +183,7 @@ export function Locations({
             <Pressable
               key={location.id}
               accessibilityRole="button"
-              onPress={() => navigate(location.address)}
+              onPress={() => navigate(location)}
               style={{
                 position: "absolute",
                 left: i ? "62%" : "23%",
@@ -234,7 +238,7 @@ export function Locations({
             title="Cómo llegar"
             icon="navigate-outline"
             variant="secondary"
-            onPress={() => navigate(location.address)}
+            onPress={() => navigate(location)}
           />
         </View>
       ))}

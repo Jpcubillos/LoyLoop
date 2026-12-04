@@ -27,7 +27,7 @@ class MembershipView(AuthenticatedView):
         inactive_biz_ids = BusinessPlanAssignment.objects.filter(
             status__in=['suspended', 'cancelled', 'inactive']
         ).values_list('business_id', flat=True)
-        business = get_object_or_404(Business.objects.exclude(id__in=inactive_biz_ids), pk=business_id)
+        business = get_object_or_404(Business.objects.filter(is_published=True).exclude(id__in=inactive_biz_ids), pk=business_id)
         with transaction.atomic():
             customer = ensure_customer(request.user)
             membership, created = BusinessMembership.objects.get_or_create(

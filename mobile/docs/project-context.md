@@ -146,3 +146,7 @@ Django valida firma JWKS ES256/RS256 y claims exactos antes del control remoto d
 ## LL-96 — 2026-12-03
 
 MFA obligatorio (`aal2`) en servidor para `PlatformBusinessApprover` y configurable por comercio (`Business.mfa_required`). Revocación inmediata en servidor por `session_id` (`revoked_sessions`) y corte global (`user_session_cutoffs`) al cerrar sesión o recuperar contraseña. BFF valida token contra Django, protege contra open-redirect y aplica límites de tasa sin enumeración. Ver `docs/hus/LL-96.md`. Pendiente validación manual con proveedor MFA real y dispositivo físico.
+
+## LL-129 — 2026-12-03
+
+Configuración pública del comercio (`is_published`, `timezone`, `opening_hours`, categoría canónica, logo validado por URL/magic bytes) y gestión de sedes (`BusinessLocation` con coordenadas, horarios y bloqueo optimista `409`). Pausa lógica preserva snapshots históricos en `ActivityReceipt.location_snapshot` y oculta el comercio/sede pausada en `discovery` web y móvil. Preview en servidor (`previewOnly: True`) sin mutar estado. Migración `0014_business_settings_locations`. Ver `docs/hus/LL-129.md`.

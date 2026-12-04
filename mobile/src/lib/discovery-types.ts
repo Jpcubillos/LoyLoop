@@ -50,7 +50,18 @@ export type DiscoveryDetail = {
     points_balance?: number;
     tier?: string;
     customer_segment?: 'inactive' | 'at_risk' | 'vip' | 'active' | null;
-    sedes?: Array<{ id: string; name: string; address: string; city?: string }>;
+    sedes?: Array<{
+      id: string;
+      name: string;
+      address: string;
+      city?: string;
+      latitude?: number | null;
+      longitude?: number | null;
+      opening_hours?: Record<string, { closed?: boolean; ranges?: { open: string; close: string }[] }>;
+      timezone?: string;
+      is_primary?: boolean;
+      maps_url?: string | null;
+    }>;
   };
   stamps: {
     id?: string;

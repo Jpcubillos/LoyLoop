@@ -23,6 +23,7 @@ type BusinessItem = {
 };
 
 type CatalogResponse = {
+  available_categories?: string[];
   catalog?: Array<{
     id: string;
     slug: string;
@@ -128,8 +129,10 @@ export default function ComerciosPage() {
 
       setBusinesses(mapped);
 
-      // Collect available categories dynamically
-      if (rawCatalog.length > 0) {
+      // Collect available categories dynamically from full catalog metadata
+      if (Array.isArray(data.available_categories) && data.available_categories.length > 0) {
+        setCategories(["Todos", ...data.available_categories]);
+      } else if (rawCatalog.length > 0 && selectedCategory === "Todos") {
         const uniqueCats = Array.from(new Set(rawCatalog.map((b) => b.category).filter(Boolean)));
         setCategories(["Todos", ...uniqueCats]);
       }
@@ -320,13 +323,13 @@ export default function ComerciosPage() {
             <div className="space-y-3">
               {businesses.map((business) => {
                 const IconComponent = getCategoryIcon(business.category);
-                const href = business.slug === "cafe-central" ? "/c/cafe-central" : `/c/comercios`;
+                const href = business.slug === "cafe-central" ? "/c/cafe-central" : `/c/${business.slug}`;
 
                 return (
                   <Link
                     key={business.id}
                     href={href}
-                    className="block rounded-xl border border-line bg-white p-4 shadow-sm transition-all hover:border-brand-300"
+                    className="block rounded-xl border border-line bg-white p-4 shadow-sm transition-all hover:border-brand-100"
                   >
                     <div className="flex gap-3">
                       <span className="grid h-12 w-12 shrink-0 place-items-center rounded-xl bg-brand-50 text-brand-600">

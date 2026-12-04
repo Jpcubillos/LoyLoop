@@ -1,5 +1,6 @@
-import { CreditCard, Save, ShieldCheck, Sparkles, Store, Wallet } from "lucide-react";
-import { createBusinessUser, updateAppUserRole, updateBusinessSegmentationRules, updateBusinessProfile, updateBusinessAwardRules, updateBusinessSecurityPolicy } from "@/lib/actions/app-users";
+import { CreditCard, Save, ShieldCheck, Sparkles, Wallet } from "lucide-react";
+import { BusinessSettingsPanel } from "@/components/business-settings-panel";
+import { createBusinessUser, updateAppUserRole, updateBusinessSegmentationRules, updateBusinessAwardRules, updateBusinessSecurityPolicy } from "@/lib/actions/app-users";
 import { getAppUsers } from "@/lib/data/app-users";
 import { getBusinessSettings, getCafeCentral, getBusinessAwardRules, getBusinessSecurityPolicy } from "@/lib/data/dashboard";
 
@@ -15,93 +16,19 @@ export default async function ConfiguracionPage() {
   const business = await getCafeCentral();
   const awardRules = await getBusinessAwardRules();
   const securityPolicy = await getBusinessSecurityPolicy();
-  const statusLabels: Record<string, string> = {
-    active: "Activo", trial: "En prueba", suspended: "Suspendido",
-    cancelled: "Cancelado", inactive: "Inactivo",
-  };
 
   return (
     <>
       <div className="mb-6 flex flex-wrap items-start justify-between gap-4">
         <div>
           <h1 className="text-2xl font-black">Configuracion</h1>
-          <p className="mt-1 text-muted">Informacion del comercio, usuarios, roles y segmentacion</p>
+          <p className="mt-1 text-muted">Informacion del comercio, horarios, sedes, usuarios y seguridad</p>
         </div>
       </div>
 
       <div className="grid gap-6 xl:grid-cols-[1fr_390px]">
         <div className="grid gap-6">
-          <form action={updateBusinessProfile} className="rounded-lg border border-line bg-white p-5">
-            <div className="mb-5 flex items-center justify-between">
-              <div className="flex items-center gap-3">
-                <Store className="h-5 w-5 text-brand-500" />
-                <h2 className="font-black">Datos del comercio</h2>
-              </div>
-              <span className="rounded-full bg-emerald-50 px-2.5 py-1 text-xs font-bold text-emerald-700">
-                Estado: {statusLabels[business?.status ?? ""] ?? "Sin confirmar"}
-              </span>
-            </div>
-            <div className="grid gap-4 md:grid-cols-2">
-              <label className="grid gap-1 text-sm font-bold">
-                Nombre del comercio
-                <input
-                  name="name"
-                  className="rounded-lg border border-line bg-slate-50 px-3 py-2 font-normal"
-                  defaultValue={business?.name ?? ""}
-                  required
-                />
-              </label>
-              <label className="grid gap-1 text-sm font-bold">
-                Categoría
-                <input
-                  name="category"
-                  className="rounded-lg border border-line bg-slate-50 px-3 py-2 font-normal"
-                  defaultValue={business?.category ?? ""}
-                  required
-                />
-              </label>
-              <label className="grid gap-1 text-sm font-bold">
-                Dirección / Sede principal
-                <input
-                  name="address"
-                  className="rounded-lg border border-line bg-slate-50 px-3 py-2 font-normal"
-                  defaultValue={business?.address ?? ""}
-                />
-              </label>
-              <label className="grid gap-1 text-sm font-bold">
-                Ciudad
-                <input
-                  name="city"
-                  className="rounded-lg border border-line bg-slate-50 px-3 py-2 font-normal"
-                  defaultValue={business?.city ?? ""}
-                />
-              </label>
-            </div>
-            <label className="mt-4 grid gap-1 text-sm font-bold">
-              Descripción del programa de fidelización
-              <textarea
-                name="description"
-                rows={3}
-                className="rounded-lg border border-line bg-slate-50 px-3 py-2 font-normal text-sm"
-                defaultValue={business?.description ?? ""}
-              />
-            </label>
-            <label className="mt-4 grid gap-1 text-sm font-bold">
-              Sedes adicionales
-              <span className="font-normal text-muted">Una por línea, con el formato Nombre | Dirección | Ciudad | Activa o Inactiva.</span>
-              <textarea
-                name="locations"
-                rows={3}
-                className="rounded-lg border border-line bg-slate-50 px-3 py-2 font-normal"
-                defaultValue={business?.locations?.map(({ name, address, city, active }) => [name, address, city, active ? "Activa" : "Inactiva"].join(" | ")).join("\n")}
-              />
-            </label>
-            <div className="mt-4 flex justify-end">
-              <button type="submit" className="btn-primary">
-                <Save className="h-4 w-4" /> Guardar datos del comercio
-              </button>
-            </div>
-          </form>
+          {business ? <BusinessSettingsPanel business={business} /> : null}
 
           <form action={updateBusinessAwardRules} className="rounded-lg border border-line bg-white p-5">
             <div className="mb-4 flex items-center justify-between">

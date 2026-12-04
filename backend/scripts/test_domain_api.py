@@ -20,10 +20,11 @@ from django.core.management import call_command
 from django.db import connection, connections
 from rest_framework.test import APIClient as DRFClient
 from config.authentication import Principal
-from loyalty.models import (ActivityReceipt, AppUser, Business, BusinessMembership,
-    BusinessPlanAssignment, Campaign, CampaignRedemption, ClaimRequest, CustomerIdentity,
-    CustomerProfile, IdentityChallenge, LoyaltyEvent, Mission, PlatformBusinessApprover,
-    Reward, StampCard, StampCompletion, RewardRedemption, BusinessAwardRule)
+from loyalty.models import (ActivityReceipt, AppUser, Business, BusinessLocation,
+    BusinessMembership, BusinessPlanAssignment, Campaign, CampaignRedemption, ClaimRequest,
+    CustomerIdentity, CustomerProfile, IdentityChallenge, LoyaltyEvent, Mission,
+    PlatformBusinessApprover, Reward, StampCard, StampCompletion, RewardRedemption,
+    BusinessAwardRule)
 
 assert connection.settings_dict['NAME'] == 'loyloop_ll235'
 assert connection.settings_dict['HOST'] == '127.0.0.1'
@@ -120,7 +121,10 @@ def main():
     repeated = client.patch(biz_url, {'locations': [
         {'name': 'Sede Norte', 'address': 'Calle 98', 'city': 'Bogota'}]}, format='json')
     assert repeated.status_code == 200, repeated.data
-    assert repeated.data['locations'][0]['id'] == saved_location['id']
+    norte_after = next(row for row in repeated.data['locations'] if row['name'] == 'Sede Norte')
+    cerrada_after = next(row for row in repeated.data['locations'] if row['name'] == 'Sede cerrada')
+    assert norte_after['id'] == saved_location['id'] and norte_after['active'] is True
+    assert cerrada_after['active'] is False
     assert patch_res.data['address'] == 'Calle 100 #15-20, Bogota'
     business.refresh_from_db()
     assert business.name == 'Updated Business Name'
@@ -552,6 +556,111 @@ def main():
     for _ in range(12):
         res_same = anon_client.post('/api/v1/auth/guard/', {'action': 'login', 'email': 'victim@example.invalid'}, format='json')
     assert res_same.status_code == 429
+
+    # LL-129: Business public config, locations, hours, image validation, preview & historical location snapshot
+    import base64
+    client.force_authenticate(actors['owner'])
+    locs_url = f'/api/v1/businesses/{business.id}/locations/'
+    # Invalid canonical category, SSRF logo URL, invalid timezone, invalid hours -> 400
+    assert client.patch(biz_url, {'category': 'Categoria Inventada'}, format='json').status_code == 400
+    assert client.patch(biz_url, {'logo_url': 'http://127.0.0.1/logo.png'}, format='json').status_code == 400
+    assert client.patch(biz_url, {'timezone': 'Mars/Olympus'}, format='json').status_code == 400
+    assert client.patch(biz_url, {'opening_hours': {'mon': {'closed': False, 'ranges': [{'open': '18:00', 'close': '08:00'}]}}}, format='json').status_code == 400
+
+    valid_hours = {
+        'mon': {'closed': False, 'ranges': [{'open': '08:00', 'close': '12:00'}, {'open': '14:00', 'close': '19:00'}]},
+        'sun': {'closed': True, 'ranges': []},
+    }
+    res_ll129_cfg = client.patch(biz_url, {
+        'category': 'Cafetería',
+        'logo_url': 'https://cdn.example.com/cafe-central.png',
+        'timezone': 'America/Bogota',
+        'opening_hours': valid_hours,
+        'is_published': True,
+    }, format='json')
+    assert res_ll129_cfg.status_code == 200, res_ll129_cfg.data
+    assert res_ll129_cfg.data['category'] == 'Cafetería'
+    assert res_ll129_cfg.data['opening_hours']['mon']['ranges'][0]['open'] == '08:00'
+
+    # Location validation: single coord invalid, out-of-range invalid, (0.0, 0.0) valid, roles enforced
+    assert client.post(locs_url, {'name': 'Coja', 'address': 'Cra 1', 'latitude': 4.6}, format='json').status_code == 400
+    assert client.post(locs_url, {'name': 'Fuera', 'address': 'Cra 1', 'latitude': 95.0, 'longitude': -74.0}, format='json').status_code == 400
+    client.force_authenticate(actors['cashier'])
+    assert client.post(locs_url, {'name': 'Cajero', 'address': 'Cra 1'}, format='json').status_code == 403
+    client.force_authenticate(actors['other'])
+    assert client.post(locs_url, {'name': 'Ajeno', 'address': 'Cra 1'}, format='json').status_code == 403
+
+    client.force_authenticate(actors['owner'])
+    loc_zero = client.post(locs_url, {
+        'name': 'Sede Ecuador',
+        'address': 'Lat Zero #1',
+        'city': 'Quito',
+        'latitude': 0.0,
+        'longitude': 0.0,
+        'opening_hours': valid_hours,
+        'is_primary': True,
+    }, format='json')
+    assert loc_zero.status_code == 201, loc_zero.data
+    assert loc_zero.data['latitude'] == 0.0 and loc_zero.data['longitude'] == 0.0
+
+    # Stale optimistic concurrency lock returns 409
+    assert client.patch(f"{locs_url}{loc_zero.data['id']}/", {
+        'name': 'Otro',
+        'expected_updated_at': '2020-01-01T00:00:00+00:00',
+    }, format='json').status_code == 409
+
+    # Activity on active location saves immutable snapshot, surviving logical pause & rename
+    loc_act = client.post(activity_url, {
+        'membershipId': str(membership.id),
+        'locationId': loc_zero.data['id'],
+        'purchaseCents': 20000,
+        'pointsAwarded': 5,
+        'stampsAdded': 0,
+        'reason': 'Compra en Sede Ecuador',
+    }, format='json', HTTP_IDEMPOTENCY_KEY='ll129-loc-snapshot-1')
+    assert loc_act.status_code == 201, loc_act.data
+    assert loc_act.data['locationSnapshot']['name'] == 'Sede Ecuador'
+
+    pause_res = client.patch(f"{locs_url}{loc_zero.data['id']}/", {
+        'name': 'Sede Cerrada Temporal',
+        'active': False,
+    }, format='json')
+    assert pause_res.status_code == 200 and pause_res.data['active'] is False
+    receipt_snap = ActivityReceipt.objects.get(business=business, reference='ll129-loc-snapshot-1')
+    assert receipt_snap.location_snapshot.get('name') == 'Sede Ecuador'
+    assert str(receipt_snap.location_id) == loc_zero.data['id']
+
+    # Paused location disappears from public discovery sedes
+    disc_sedes = client.get(f'/api/discovery/{business.slug}/')
+    assert disc_sedes.status_code == 200
+    assert all(s['id'] != loc_zero.data['id'] for s in disc_sedes.data['business']['sedes'])
+
+    # Logo binary magic-bytes validation
+    logo_url_ep = f'/api/v1/businesses/{business.id}/logo/'
+    png_b64 = base64.b64encode(b'\x89PNG\r\n\x1a\n' + b'\x00' * 32).decode('ascii')
+    svg_b64 = base64.b64encode(b'<svg><script>alert(1)</script></svg>').decode('ascii')
+    assert client.post(logo_url_ep, {'filename': 'logo.png', 'contentType': 'image/png', 'dataBase64': png_b64}, format='json').status_code == 200
+    assert client.post(logo_url_ep, {'filename': 'evil.png', 'contentType': 'image/png', 'dataBase64': svg_b64}, format='json').status_code == 400
+    assert client.post(logo_url_ep, {'filename': 'evil.svg', 'contentType': 'image/svg+xml', 'dataBase64': svg_b64}, format='json').status_code == 400
+
+    # Non-mutating preview + pause/publish hides business without deleting ledger
+    prev_res = client.post(f'/api/v1/businesses/{business.id}/preview/', {
+        'name': 'Draft Temporal',
+        'category': 'Restaurante',
+    }, format='json')
+    assert prev_res.status_code == 200 and prev_res.data['previewOnly'] is True
+    assert prev_res.data['business']['name'] == 'Draft Temporal'
+    business.refresh_from_db()
+    assert business.name == 'Updated Business Name'
+
+    assert client.patch(biz_url, {'is_published': False}, format='json').status_code == 200
+    client.force_authenticate(actors['customer'])
+    assert client.get(f'/api/discovery/{business.slug}/').status_code == 404
+    assert client.post(f'/api/memberships/{business.id}/', {}, format='json').status_code == 404
+    client.force_authenticate(actors['owner'])
+    assert client.patch(biz_url, {'is_published': True}, format='json').status_code == 200
+    client.force_authenticate(actors['customer'])
+    assert client.get(f'/api/discovery/{business.slug}/').status_code == 200
 
     # Cleanup test business
     inactive_biz.delete()

@@ -9,6 +9,7 @@ from config.authentication import SupabaseAuthentication
 from .api import ensure_customer
 from .cutover import require_domain
 from .domain_services import segment
+from .location_validators import build_maps_url
 from .models import (Business, BusinessMembership, LoyaltyEvent, Reward,
                      Campaign, Mission, StampCard, CustomerMission,
                      RewardRedemption, CampaignRedemption, BusinessPlanAssignment)
@@ -29,7 +30,7 @@ class DiscoveryView(APIView):
         ).values_list('business_id', flat=True)
 
         if slug:
-            business = get_object_or_404(Business.objects.exclude(id__in=inactive_biz_ids), slug=slug)
+            business = get_object_or_404(Business.objects.filter(is_published=True).exclude(id__in=inactive_biz_ids), slug=slug)
             member = BusinessMembership.objects.filter(customer=customer, business=business).first() if customer else None
             user_segment = segment(business, customer) if (customer and member) else None
             member_points = member.points_balance if member else 0
@@ -160,6 +161,26 @@ class DiscoveryView(APIView):
                 event_type__in=['purchase', 'stamp', 'reward_redeem', 'mission_progress', 'minipay_payment']
             ).order_by('-created_at').values('id', 'business_id', 'event_type', 'points_delta', 'credit_delta_cents', 'metadata', 'created_at')[:20]) if customer else []
 
+            active_locations = [
+                {
+                    'id': str(loc.id),
+                    'name': loc.name,
+                    'address': loc.address,
+                    'city': loc.city or '',
+                    'latitude': loc.latitude,
+                    'longitude': loc.longitude,
+                    'opening_hours': loc.opening_hours or {},
+                    'timezone': loc.timezone or business.timezone or 'America/Bogota',
+                    'is_primary': bool(loc.is_primary),
+                    'maps_url': build_maps_url(
+                        address=loc.address,
+                        city=loc.city,
+                        latitude=loc.latitude,
+                        longitude=loc.longitude,
+                    ),
+                }
+                for loc in business.locations.filter(active=True)
+            ]
             business_data = {
                 'id': str(business.id),
                 'slug': business.slug,
@@ -169,6 +190,10 @@ class DiscoveryView(APIView):
                 'address': business.address or '',
                 'city': business.city or '',
                 'logo_url': business.logo_url,
+                'timezone': business.timezone or 'America/Bogota',
+                'opening_hours': business.opening_hours or {},
+                'maps_url': build_maps_url(address=business.address, city=business.city),
+                'is_published': bool(business.is_published),
                 'is_available': True,
                 'is_member': bool(member),
                 'customer_segment': user_segment,
@@ -178,9 +203,19 @@ class DiscoveryView(APIView):
                 'at_risk_days': business.at_risk_days,
                 'inactive_days': business.inactive_days,
                 'sedes': (
-                    [{'id': str(business.id), 'name': 'Sede principal',
-                      'address': business.address, 'city': business.city or ''}] if business.address else []
-                ) + list(business.locations.filter(active=True).values('id', 'name', 'address', 'city')),
+                    [{
+                        'id': str(business.id),
+                        'name': 'Sede principal',
+                        'address': business.address,
+                        'city': business.city or '',
+                        'latitude': None,
+                        'longitude': None,
+                        'opening_hours': business.opening_hours or {},
+                        'timezone': business.timezone or 'America/Bogota',
+                        'is_primary': True,
+                        'maps_url': build_maps_url(address=business.address, city=business.city),
+                    }] if business.address else []
+                ) + active_locations,
             }
 
             return Response({
@@ -194,7 +229,11 @@ class DiscoveryView(APIView):
                 'activity': activity_list,
             })
 
-        qs = Business.objects.exclude(id__in=inactive_biz_ids)
+        base_qs = Business.objects.filter(is_published=True).exclude(id__in=inactive_biz_ids)
+        available_categories = list(
+            base_qs.order_by('category').values_list('category', flat=True).distinct()
+        )
+        qs = base_qs
 
         q = (request.query_params.get('q') or request.query_params.get('search') or '').strip()
         if q:
@@ -360,6 +399,7 @@ class DiscoveryView(APIView):
 
         return Response({
             'catalog': catalog_data,
+            'available_categories': available_categories,
             'total_stamps': (StampCard.objects.filter(
                 customer=customer, active=True, business_id__in=member_map,
             ).aggregate(total=Sum('current_stamps'))['total'] or 0) if customer else 0,

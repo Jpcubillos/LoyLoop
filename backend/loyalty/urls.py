@@ -1,4 +1,5 @@
-from .v1_api import BusinessCatalogView, BusinessAwardRulesView, ReverseActivityView
+from .v1_api import (BusinessCatalogView, BusinessLocationsView, BusinessPreviewView,
+    BusinessLogoUploadView, BusinessAwardRulesView, ReverseActivityView)
 from .discovery_api import DiscoveryView
 from django.urls import path
 from .api import SessionView, CustomerIdentityView, OffersView
@@ -20,6 +21,10 @@ urlpatterns = [
     path("platform/business-leads/",LeadsView.as_view()),
     path("platform/business-leads/<uuid:lead_id>/approve/",LeadsView.as_view()),
     path("businesses/<uuid:business_id>/",BusinessCatalogView.as_view()),
+    path("businesses/<uuid:business_id>/locations/",BusinessLocationsView.as_view()),
+    path("businesses/<uuid:business_id>/locations/<uuid:location_id>/",BusinessLocationsView.as_view()),
+    path("businesses/<uuid:business_id>/preview/",BusinessPreviewView.as_view()),
+    path("businesses/<uuid:business_id>/logo/",BusinessLogoUploadView.as_view()),
     path("businesses/<uuid:business_id>/award-rules/",BusinessAwardRulesView.as_view()),
     path("businesses/<uuid:business_id>/activities/<uuid:receipt_id>/reverse/",ReverseActivityView.as_view()),
     path("businesses/<uuid:business_id>/segmentation/",SegmentationView.as_view()),
