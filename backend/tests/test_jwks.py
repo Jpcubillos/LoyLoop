@@ -76,3 +76,10 @@ class JWKSVerificationTests(unittest.TestCase):
             self.assertEqual(verify_claims(token,self.issuer)['sub'],self.claims['sub'])
         key['alg']='ES256'
         with patch('config.jwt_verification.signing_keys',return_value={'keys':[key]}),self.assertRaises(AuthenticationFailed):verify_claims(token,self.issuer)
+
+    def test_aal_and_nbf_claims_enforced(self):
+        self.assertEqual(self.verify(self.token(aal='aal2'))['aal'], 'aal2')
+        self.assertEqual(self.verify(self.token(nbf=int(time.time())-10)).get('aal', 'aal1'), 'aal1')
+        for bad in [{'aal': 'aal3'}, {'aal': None}, {'nbf': int(time.time())+120}, {'nbf': 'now'}]:
+            with self.subTest(bad=bad), self.assertRaises(AuthenticationFailed):
+                self.verify(self.token(**bad))

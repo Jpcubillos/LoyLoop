@@ -122,3 +122,25 @@ with patch('config.authentication.verify_claims',return_value={'sub':uid}),patch
  verified_user('private-token-marker');verified_user('private-token-marker')
  assert opener.return_value.open.call_count==3
 """)
+
+    def test_revoked_session_fails_closed_even_when_provider_returns_user(self):
+        self.check("""
+import django;django.setup()
+import json
+from uuid import uuid4
+from unittest.mock import patch,MagicMock
+from config.authentication import verified_user
+from rest_framework.exceptions import AuthenticationFailed
+uid=str(uuid4());sid=str(uuid4())
+r=MagicMock();r.status=200
+r.read.return_value=json.dumps({'id':uid,'email':'test@example.invalid','email_confirmed_at':'2026-01-01'}).encode()
+with patch('config.authentication.verify_claims',return_value={'sub':uid,'session_id':sid,'aal':'aal2','iat':1000,'exp':2000}),patch('config.authentication.build_opener') as opener:
+ opener.return_value.open.return_value.__enter__.return_value=r
+ with patch('config.authentication.is_session_revoked',return_value=True):
+  try:verified_user('private-token-marker')
+  except AuthenticationFailed:pass
+  else:raise AssertionError('Revoked session accepted')
+ with patch('config.authentication.is_session_revoked',return_value=False):
+  p=verified_user('private-token-marker')
+  assert p.aal=='aal2' and str(p.session_id)==sid
+""")

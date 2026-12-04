@@ -27,6 +27,7 @@ function fixture(){
       process:{env:{NEXT_PUBLIC_DJANGO_BUSINESS_API_ENABLED:'true',LOYLOOP_DJANGO_API_URL:'https://backend.example',NODE_ENV:'production'}},
       fetch:async(url,options)=>{state.calls.push({url,options});return new Response(JSON.stringify(state.result??{ok:true}),{status:state.status??200});},
       require:name=>{
+        if(name==='node:crypto')return require('node:crypto');
         if(name==='server-only')return {};
         if(name==='next/cache')return {revalidatePath:()=>{},revalidateTag:()=>{}};
         if(name==='next/headers')return {cookies:async()=>({get:()=>state.token?{value:state.token}:undefined})};
@@ -363,4 +364,79 @@ test('commerce detail reports 404 without replacing it with demo data', async ()
   assert.equal(await getCommerceProfile('missing-business'), null);
   state.status = 503;
   await assert.rejects(getCommerceProfile('missing-business'), error => error.status === 503);
+});
+
+test('LL-96: session bridge revokes backend session on logout, rejects revoked tokens, and blocks open redirects', async () => {
+  const { state, load } = fixture();
+  const { sanitizeNextPath } = load('lib/auth-access.ts');
+  assert.equal(sanitizeNextPath('/dashboard/validar?tab=1'), '/dashboard/validar?tab=1');
+  assert.equal(sanitizeNextPath('https://evil.example/steal'), '/c');
+  assert.equal(sanitizeNextPath('//evil.example/steal'), '/c');
+  assert.equal(sanitizeNextPath('javascript:alert(1)'), '/c');
+  assert.equal(sanitizeNextPath('/\\evil.example'), '/c');
+
+  const route = load('app/api/backend-session/route.ts');
+  state.token = 'active-cookie-jwt';
+  const logoutRes = await route.POST(new Request('https://admin.example/api/backend-session', {
+    method: 'POST',
+    headers: { Origin: 'https://admin.example' },
+    body: JSON.stringify({ accessToken: null, scope: 'global', reason: 'recovery' }),
+  }));
+  assert.equal(logoutRes.status, 200);
+  const revokeCall = state.calls.find(c => c.url === 'https://backend.example/api/session/revoke/');
+  assert.ok(revokeCall);
+  assert.deepEqual(JSON.parse(revokeCall.options.body), { scope: 'global', reason: 'recovery' });
+  assert.equal(state.writes.at(-1).deleted, true);
+
+  // If Django rejects a revoked token with 401, backend-session must not set an HttpOnly cookie.
+  state.token = null;
+  state.writes.length = 0;
+  state.status = 401;
+  const revokedRes = await route.POST(new Request('https://admin.example/api/backend-session', {
+    method: 'POST',
+    headers: { Origin: 'https://admin.example' },
+    body: JSON.stringify({ accessToken: 'revoked.jwt.token' }),
+  }));
+  assert.equal(revokedRes.status, 401);
+  assert.equal(state.writes.some(w => w.value), false);
+});
+
+test('LL-96: auth guard rejects cross-origin, enforces rate limits without enumeration, and security policy targets authorized tenant', async () => {
+  const { state, load } = fixture();
+  const guardRoute = load('app/api/auth-guard/route.ts');
+  const { resetAuthRateLimitsForTest } = load('lib/auth-rate-limit.ts');
+  resetAuthRateLimitsForTest();
+
+  const crossOrigin = await guardRoute.POST(new Request('https://admin.example/api/auth-guard', {
+    method: 'POST',
+    headers: { Origin: 'https://evil.example' },
+    body: JSON.stringify({ action: 'login', email: 'a@example.com' }),
+  }));
+  assert.equal(crossOrigin.status, 403);
+
+  for (let i = 0; i < 8; i++) {
+    const res = await guardRoute.POST(new Request('https://admin.example/api/auth-guard', {
+      method: 'POST',
+      headers: { Origin: 'https://admin.example' },
+      body: JSON.stringify({ action: 'recovery', email: 'Victim@Example.COM' }),
+    }));
+    assert.equal(res.status, 200);
+  }
+  const throttled = await guardRoute.POST(new Request('https://admin.example/api/auth-guard', {
+    method: 'POST',
+    headers: { Origin: 'https://admin.example' },
+    body: JSON.stringify({ action: 'recovery', email: 'victim@example.com' }),
+  }));
+  assert.equal(throttled.status, 429);
+
+  // Security policy action uses server-authorized business_id
+  state.token = 'owner-aal2';
+  const bizId = '60000000-0000-0000-0000-000000000006';
+  state.result = { business_id: bizId, active: true, businesses: [{ id: bizId, slug: 'biz', name: 'Biz', role: 'owner' }] };
+  const appUsers = load('lib/actions/app-users.ts');
+  const fd = new Map([['mfa_required', 'on']]);
+  await appUsers.updateBusinessSecurityPolicy({ get: k => fd.get(k) ?? null });
+  const secPatch = state.calls.find(c => c.url === `https://backend.example/api/businesses/${bizId}/security/` && c.options.method === 'PATCH');
+  assert.ok(secPatch);
+  assert.deepEqual(JSON.parse(secPatch.options.body), { mfaRequired: true });
 });

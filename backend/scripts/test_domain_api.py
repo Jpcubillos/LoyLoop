@@ -278,11 +278,15 @@ def main():
     assert client.post(f'/api/v1/businesses/{business.id}/identify/',
                        {'code':ticket.data['token']},format='json').status_code==409
 
-    # Platform-only plan assignment; no unapproved prices or billing automation.
+    # Platform-only plan assignment; requires MFA (aal2), no unapproved prices or billing automation.
     plan_url=f'/api/v1/businesses/{business.id}/plan/'
     assert client.put(plan_url,{'planCode':'GROWTH','status':'active'},format='json').status_code==403
     PlatformBusinessApprover.objects.create(user_id=actors['owner'].id)
     client.force_authenticate(actors['owner'])
+    assert client.put(plan_url,{'planCode':'GROWTH','status':'active'},format='json').status_code==403
+    assert client.get('/api/v1/platform/overview/').status_code==403
+    owner_mfa = Principal(actors['owner'].id, actors['owner'].email, actors['owner'].full_name, aal='aal2')
+    client.force_authenticate(owner_mfa)
     assert client.put(plan_url,{'planCode':'GROWTH','status':'active'},format='json').status_code==201
     assert client.get(plan_url).data['planCode']=='GROWTH'
     assert client.get('/api/v1/platform/overview/').status_code==200
@@ -496,6 +500,58 @@ def main():
     card.refresh_from_db()
     membership.refresh_from_db()
     assert card.current_stamps == 2 and membership.points_balance == 200
+
+    # LL-96: MFA policy enforcement, session revocation (local/global), RLS and non-enumerating auth guard.
+    from config.authentication import is_session_revoked
+    import time
+    for sec_table in ('revoked_sessions', 'user_session_cutoffs'):
+        with connection.cursor() as cursor:
+            cursor.execute('SELECT has_table_privilege(%s,%s,%s)', ['authenticated', 'public.' + sec_table, 'INSERT'])
+            assert cursor.fetchone()[0] is False
+            cursor.execute('SELECT has_table_privilege(%s,%s,%s)', ['loyloop_backend', 'public.' + sec_table, 'INSERT'])
+            assert cursor.fetchone()[0] is True
+
+    sec_url = f'/api/v1/businesses/{business.id}/security/'
+    client.force_authenticate(actors['cashier'])
+    assert client.get(sec_url).status_code == 403
+    assert client.patch(sec_url, {'mfaRequired': True}, format='json').status_code == 403
+    client.force_authenticate(actors['owner'])
+    assert client.get(sec_url).data['mfaRequired'] is False
+    assert client.patch(sec_url, {'mfaRequired': True}, format='json').status_code == 200
+    # Once mfaRequired=True, cashier/owner without aal2 cannot access merchant endpoints or disable MFA.
+    assert client.get(f'/api/v1/businesses/{business.id}/memberships/').status_code == 403
+    assert client.patch(sec_url, {'mfaRequired': False}, format='json').status_code == 403
+    sess_aal1 = client.get('/api/v1/session/')
+    assert sess_aal1.status_code == 200
+    assert sess_aal1.data['mfa_required'] is True and sess_aal1.data['mfa_satisfied'] is False
+    # With aal2, access is restored and policy can be updated.
+    client.force_authenticate(owner_mfa)
+    assert client.get(f'/api/v1/businesses/{business.id}/memberships/').status_code == 200
+    assert client.patch(sec_url, {'mfaRequired': False}, format='json').status_code == 200
+
+    # Local and global session revocation checks
+    sid_local = uuid4()
+    local_p = Principal(actors['cashier'].id, actors['cashier'].email, 'Cashier', aal='aal1',
+                        session_id=sid_local, token_iat=int(time.time()), token_exp=int(time.time()) + 300)
+    client.force_authenticate(local_p)
+    assert is_session_revoked(local_p.id, sid_local, local_p.token_iat) is False
+    assert client.post('/api/v1/session/revoke/', {'scope': 'local', 'reason': 'logout'}, format='json').status_code == 200
+    assert is_session_revoked(local_p.id, sid_local, local_p.token_iat) is True
+    # Another session of same user remains valid after local revoke, until global revoke
+    sid_other = uuid4()
+    assert is_session_revoked(local_p.id, sid_other, local_p.token_iat) is False
+    assert client.post('/api/v1/session/revoke/', {'scope': 'global', 'reason': 'recovery'}, format='json').status_code == 200
+    assert is_session_revoked(local_p.id, sid_other, local_p.token_iat) is True
+    assert is_session_revoked(local_p.id, uuid4(), int(time.time()) + 60) is False
+
+    # Public auth guard returns neutral 200 and throttles abuse without revealing account existence
+    anon_client = Client(HTTP_HOST='localhost')
+    for idx in range(10):
+        res_guard = anon_client.post('/api/v1/auth/guard/', {'action': 'recovery', 'email': f'nobody-{idx}@example.invalid'}, format='json')
+        assert res_guard.status_code == 200 and res_guard.data == {'ok': True}
+    for _ in range(12):
+        res_same = anon_client.post('/api/v1/auth/guard/', {'action': 'login', 'email': 'victim@example.invalid'}, format='json')
+    assert res_same.status_code == 429
 
     # Cleanup test business
     inactive_biz.delete()

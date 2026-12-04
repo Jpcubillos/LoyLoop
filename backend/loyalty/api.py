@@ -11,7 +11,7 @@ from config.authentication import SupabaseAuthentication
 from config.audit import record_event
 from .access import account_for, business_for
 from .cutover import require_cutover
-from .models import AppUser, CustomerIdentity, CustomerProfile, Reward, Mission, Campaign, Business
+from .models import AppUser, CustomerIdentity, CustomerProfile, Reward, Mission, Campaign, Business, PlatformBusinessApprover
 
 
 class AuthenticatedView(APIView):
@@ -27,17 +27,26 @@ class SessionView(AuthenticatedView):
     def get(self, request):
         account = account_for(request.user)
         owned = list(Business.objects.filter(owner_user_id=request.user.id).order_by('created_at','id')[:100])
-        businesses = [{'id':str(b.id),'slug':b.slug,'name':b.name,'role':'owner'} for b in owned]
+        businesses = [{'id':str(b.id),'slug':b.slug,'name':b.name,'role':'owner','mfa_required':bool(b.mfa_required)} for b in owned]
         if account and account.auth_user_id==request.user.id and account.account_type=='business' and account.business_id:
             if str(account.business_id) not in {b['id'] for b in businesses}:
                 b=account.business
-                businesses.append({'id':str(b.id),'slug':b.slug,'name':b.name,'role':account.business_role})
+                businesses.append({'id':str(b.id),'slug':b.slug,'name':b.name,'role':account.business_role,'mfa_required':bool(b.mfa_required)})
         selected=next((b for b in businesses if account and b['id']==str(account.business_id)),businesses[0] if businesses else None)
+        is_platform_admin = PlatformBusinessApprover.objects.filter(user_id=request.user.id).exists()
+        aal = getattr(request.user, 'aal', 'aal1')
+        mfa_required = bool(is_platform_admin or (selected and selected.get('mfa_required')))
         return Response({'id':str(request.user.id),'email':request.user.email,
             'account_type':'business' if selected else account.account_type if account else None,
             'business_role':selected['role'] if selected else None,
             'business_id':selected['id'] if selected else None,
             'businesses':businesses,
+            'aal': aal,
+            'is_platform_admin': is_platform_admin,
+            'mfa_required': mfa_required,
+            'mfa_satisfied': aal == 'aal2',
+            'session_id': str(request.user.session_id) if getattr(request.user, 'session_id', None) else None,
+            'expires_at': getattr(request.user, 'token_exp', 0) or None,
             'active':bool(selected or account and account.active)})
 
 

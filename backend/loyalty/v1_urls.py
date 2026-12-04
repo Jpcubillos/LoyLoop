@@ -10,9 +10,12 @@ from .customer_api import MembershipView, V1ClaimsView, ValidateClaimView, Previ
 from .admin_api import PublicLeadView, LeadsView, SegmentationView, StaffView
 from .profile_api import AccountDeletionCheckView, AccountView
 from .discovery_api import DiscoveryView
+from .auth_api import SessionRevokeView, BusinessSecurityView, PublicAuthGuardView
 
 urlpatterns=[
     path('session/',SessionView.as_view()),
+    path('session/revoke/',SessionRevokeView.as_view()),
+    path('auth/guard/',PublicAuthGuardView.as_view()),
     path('me/profile/',MyProfileView.as_view()),
     path('me/memberships/',MyMembershipsView.as_view()),
     path('me/points/',MyPointsView.as_view()),
@@ -32,6 +35,7 @@ urlpatterns=[
     path('businesses/<uuid:business_id>/validate-claim/',ValidateClaimView.as_view()),
     path('businesses/<uuid:business_id>/plan/',BusinessPlanView.as_view()),
     path('businesses/<uuid:business_id>/segmentation/',SegmentationView.as_view()),
+    path('businesses/<uuid:business_id>/security/',BusinessSecurityView.as_view()),
     path('businesses/<uuid:business_id>/staff/',StaffView.as_view()),
     path('businesses/<uuid:business_id>/staff/<uuid:item_id>/',StaffView.as_view()),
     path('businesses/<uuid:business_id>/<str:collection>/',OffersView.as_view()),

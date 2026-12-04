@@ -1,7 +1,7 @@
 import { CreditCard, Save, ShieldCheck, Sparkles, Store, Wallet } from "lucide-react";
-import { createBusinessUser, updateAppUserRole, updateBusinessSegmentationRules, updateBusinessProfile, updateBusinessAwardRules } from "@/lib/actions/app-users";
+import { createBusinessUser, updateAppUserRole, updateBusinessSegmentationRules, updateBusinessProfile, updateBusinessAwardRules, updateBusinessSecurityPolicy } from "@/lib/actions/app-users";
 import { getAppUsers } from "@/lib/data/app-users";
-import { getBusinessSettings, getCafeCentral, getBusinessAwardRules } from "@/lib/data/dashboard";
+import { getBusinessSettings, getCafeCentral, getBusinessAwardRules, getBusinessSecurityPolicy } from "@/lib/data/dashboard";
 
 const businessRoles = [
   { value: "owner", label: "Dueño" },
@@ -14,6 +14,7 @@ export default async function ConfiguracionPage() {
   const businessSettings = await getBusinessSettings();
   const business = await getCafeCentral();
   const awardRules = await getBusinessAwardRules();
+  const securityPolicy = await getBusinessSecurityPolicy();
   const statusLabels: Record<string, string> = {
     active: "Activo", trial: "En prueba", suspended: "Suspendido",
     cancelled: "Cancelado", inactive: "Inactivo",
@@ -255,6 +256,26 @@ export default async function ConfiguracionPage() {
               El segmento del cliente se calcula por compras y ultima visita. Las campanas y misiones usan estas reglas para decidir a quien aparecen.
             </p>
             <button className="btn-primary mt-4 w-full text-sm">Guardar reglas</button>
+          </form>
+
+          <form action={updateBusinessSecurityPolicy} className="rounded-lg border border-line bg-white p-5">
+            <div className="mb-4 flex items-center justify-between gap-2">
+              <div className="flex items-center gap-3">
+                <ShieldCheck className="h-5 w-5 text-brand-600" />
+                <h2 className="font-black">Seguridad y MFA</h2>
+              </div>
+              <span className={`rounded-full px-2.5 py-1 text-xs font-bold ${securityPolicy.mfaRequired ? "bg-emerald-50 text-emerald-700" : "bg-slate-100 text-slate-600"}`}>
+                {securityPolicy.mfaRequired ? "MFA obligatorio" : "MFA opcional"}
+              </span>
+            </div>
+            <label className="flex items-start gap-3 rounded-lg border border-line bg-slate-50/70 p-3 text-sm font-semibold">
+              <input name="mfa_required" type="checkbox" defaultChecked={securityPolicy.mfaRequired} className="mt-0.5" />
+              <span>Exigir verificacion en dos pasos (MFA) para todo el equipo del comercio</span>
+            </label>
+            <p className="mt-3 text-xs leading-5 text-muted">
+              Los administradores de plataforma siempre requieren MFA. Para desactivar esta politica en tu comercio debes haber iniciado sesion con segundo factor.
+            </p>
+            <button className="btn-primary mt-4 w-full text-sm">Guardar politica MFA</button>
           </form>
 
           <div className="rounded-lg border border-line bg-white p-5">

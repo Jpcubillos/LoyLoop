@@ -8,11 +8,17 @@ import {
 } from "./auth-rules";
 type AuthClient = Pick<SupabaseClient, "auth">;
 
+export type SessionRevoker = (
+  scope: "local" | "global",
+  reason: "logout" | "recovery",
+) => Promise<void>;
+
 export function createCustomerAuth(
   client: AuthClient,
   configured: boolean,
   recoveryAuth = client.auth,
   bootstrapIdentity?: () => Promise<string | null>,
+  revokeSession?: SessionRevoker,
 ) {
   function requireService() {
     if (!configured)
@@ -118,6 +124,9 @@ export function createCustomerAuth(
           throw new Error(authErrorMessage(updated.error, "password"));
       } finally {
         // Recovery never leaves a temporary session available as normal access.
+        if (revokeSession) {
+          await revokeSession("global", "recovery").catch(() => {});
+        }
         const result = await recoveryAuth.signOut({ scope: "global" });
         if (result.error) await recoveryAuth.signOut({ scope: "local" });
         if (recoveryAuth !== client.auth) {
@@ -131,10 +140,30 @@ export function createCustomerAuth(
       }
     },
     async signOut() {
+      if (revokeSession) {
+        await revokeSession("local", "logout").catch(() => {});
+      }
       const { error } = await client.auth.signOut({ scope: "local" });
       return {
         error: error ? new Error(authErrorMessage(error, "signout")) : null,
       };
+    },
+    async verifyMfaCode(factorId: string, code: string) {
+      requireService();
+      const normalized = code.trim();
+      if (!/^\d{6}$/.test(normalized)) {
+        throw new Error("Ingresa el código de 6 dígitos de tu autenticador.");
+      }
+      const mfa = (client.auth as AuthClient["auth"] & { mfa?: any }).mfa;
+      if (!mfa) throw new Error("MFA no disponible en este cliente.");
+      const { data: challenge, error: chErr } = await mfa.challenge({ factorId });
+      if (chErr || !challenge) throw new Error("No pudimos iniciar el reto MFA.");
+      const { error: verErr } = await mfa.verify({
+        factorId,
+        challengeId: challenge.id,
+        code: normalized,
+      });
+      if (verErr) throw new Error("Código incorrecto o vencido.");
     },
   };
 }

@@ -112,6 +112,17 @@ export async function getBusinessSettings(): Promise<BusinessSettings> {
   };
 }
 
+export async function getBusinessSecurityPolicy(): Promise<{ mfaRequired: boolean }> {
+  const selected = usesDjango ? await backendBusiness().catch(() => null) : null;
+  if (!selected) return { mfaRequired: false };
+  try {
+    const res = await backendRequest<{ mfaRequired?: boolean }>(`/businesses/${selected.id}/security/`, "GET");
+    return { mfaRequired: Boolean(res?.mfaRequired) };
+  } catch {
+    return { mfaRequired: false };
+  }
+}
+
 export async function getBusinessAwardRules(): Promise<BusinessAwardRuleSettings> {
   const selected = usesDjango ? await backendBusiness().catch(() => null) : null;
   if (!selected) {

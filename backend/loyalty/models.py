@@ -25,6 +25,7 @@ class Business(models.Model):
     vip_purchase_threshold = models.IntegerField(default=30, db_default=30)
     at_risk_days = models.IntegerField(default=90, db_default=90)
     inactive_days = models.IntegerField(default=180, db_default=180)
+    mfa_required = models.BooleanField(default=False, db_default=False)
     owner_user = models.ForeignKey('SupabaseAuthUser', on_delete=models.SET_NULL, db_column='owner_user_id', null=True, blank=True)
     created_at = models.DateTimeField(default=timezone.now, db_default=TransactionNow())
     class Meta:
@@ -419,4 +420,25 @@ class BusinessAwardRule(models.Model):
         indexes = [
             models.Index(fields=['business', '-version'], name='award_rules_biz_ver_idx'),
         ]
+
+
+class RevokedSession(models.Model):
+    session_id = models.UUIDField(primary_key=True)
+    auth_user_id = models.UUIDField(db_index=True)
+    reason = models.CharField(max_length=32, default='logout', db_default='logout')
+    revoked_at = models.DateTimeField(default=timezone.now, db_default=TransactionNow())
+    expires_at = models.DateTimeField(db_index=True)
+
+    class Meta:
+        db_table = 'revoked_sessions'
+
+
+class UserSessionCutoff(models.Model):
+    auth_user_id = models.UUIDField(primary_key=True)
+    revoked_before = models.DateTimeField()
+    reason = models.CharField(max_length=32, default='global_logout', db_default='global_logout')
+    updated_at = models.DateTimeField(default=timezone.now, db_default=TransactionNow())
+
+    class Meta:
+        db_table = 'user_session_cutoffs'
 

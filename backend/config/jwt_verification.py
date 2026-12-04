@@ -59,6 +59,10 @@ def verify_claims(token,issuer):
             options={'require':['iss','aud','exp','iat','sub','session_id','role']})
         if claims['role']!='authenticated' or claims.get('is_anonymous',False):raise ValueError()
         if any(type(claims[field]) is not int for field in ['iat','exp']):raise ValueError()
+        if 'nbf' in claims:
+            if type(claims['nbf']) is not int or time.time() < claims['nbf']:raise ValueError()
+        aal = claims.get('aal', 'aal1')
+        if aal not in ('aal1', 'aal2'):raise ValueError()
         UUID(claims['sub']);UUID(claims['session_id'])
         return claims
     except (jwt.PyJWTError,ValueError,TypeError,KeyError,AttributeError):

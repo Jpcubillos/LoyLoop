@@ -142,3 +142,7 @@ API/CI prueban contratos con permisos loyloop_backend; staging usa login mínimo
 ## LL-238 — 2026-11-20
 
 Django valida firma JWKS ES256/RS256 y claims exactos antes del control remoto de cuenta. HS256/none y claves de servicio no se aceptan como sesiones. Roles/tenant se resuelven en servidor y se conserva RLS con rol mínimo. Política explícita: JWT válido hasta exp, refresh revocado al logout; no revocación inmediata de access-token por suposición. Ver docs/hus/LL-238.md y backend/AUTH-API.md. Esta revisión necesita instalar las dependencias fijadas y desplegar la nueva imagen; no se declara activada en los contenedores anteriores.
+
+## LL-96 — 2026-12-03
+
+MFA obligatorio (`aal2`) en servidor para `PlatformBusinessApprover` y configurable por comercio (`Business.mfa_required`). Revocación inmediata en servidor por `session_id` (`revoked_sessions`) y corte global (`user_session_cutoffs`) al cerrar sesión o recuperar contraseña. BFF valida token contra Django, protege contra open-redirect y aplica límites de tasa sin enumeración. Ver `docs/hus/LL-96.md`. Pendiente validación manual con proveedor MFA real y dispositivo físico.

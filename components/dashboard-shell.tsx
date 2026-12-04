@@ -54,8 +54,8 @@ export function DashboardShell({ children }: { children: React.ReactNode }) {
   const pathname = usePathname();
 
   async function signOut() {
-    await syncBackendSession(null);
-    await supabase.auth.signOut();
+    await syncBackendSession(null, { scope: "local", reason: "logout" }).catch(() => {});
+    await supabase.auth.signOut({ scope: "local" }).catch(() => {});
     window.location.href = "/login";
   }
 

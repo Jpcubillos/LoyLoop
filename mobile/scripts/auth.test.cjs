@@ -348,3 +348,38 @@ test("missing backend identity adapter fails closed without invoking a legacy da
   assert.equal(calls.some(call=>call[0]==="rpc"),false);
   assert.equal(calls.some(call=>call[0]==="signOut"),true);
 });
+
+test("LL-96: signOut and recovery invoke backend session revocation and MFA verification validates 6-digit codes", async () => {
+  const { client, calls } = fixture();
+  const revocations = [];
+  client.auth.mfa = {
+    challenge: async ({ factorId }) => {
+      calls.push(["mfa.challenge", factorId]);
+      return { data: { id: "ch-1" }, error: null };
+    },
+    verify: async ({ factorId, challengeId, code }) => {
+      calls.push(["mfa.verify", factorId, challengeId, code]);
+      return { data: {}, error: null };
+    },
+  };
+  const service = createCustomerAuth(
+    client,
+    true,
+    client.auth,
+    async () => "cust-1",
+    async (scope, reason) => {
+      revocations.push({ scope, reason });
+    },
+  );
+  await service.signOut();
+  assert.deepEqual(revocations[0], { scope: "local", reason: "logout" });
+  await service.recoverPassword("a@example.com", "123456", "password123", "password123");
+  assert.deepEqual(revocations[1], { scope: "global", reason: "recovery" });
+
+  await assert.rejects(service.verifyMfaCode("fac-1", "abc"), /6 dígitos/);
+  await service.verifyMfaCode("fac-1", " 123456 ");
+  assert.deepEqual(calls.slice(-2), [
+    ["mfa.challenge", "fac-1"],
+    ["mfa.verify", "fac-1", "ch-1", "123456"],
+  ]);
+});

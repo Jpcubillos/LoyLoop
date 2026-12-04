@@ -201,12 +201,17 @@ def main():
     discount.points_required=500;discount.save(update_fields=['points_required'])
     assert client.post('/api/claim-requests/',{'actionType':'discount_redeem','businessSlug':business.slug,'payload':{'rewardId':str(discount.id)}},format='json').status_code==400
 
-    # Platform approval is independent from merchant ownership.
+    # Platform approval is independent from merchant ownership and enforces MFA (aal2).
     from loyalty.models import BusinessLead,PlatformBusinessApprover
     client.force_authenticate(actors['owner'])
     assert client.get('/api/platform/business-leads/').status_code==403
     lead=BusinessLead.objects.create(owner_name='Fixture',business_name='New fixture',email='unregistered@example.invalid')
     PlatformBusinessApprover.objects.create(user_id=actors['owner'].id)
+    # Without MFA (aal1), platform approver is rejected even after assignment.
+    assert client.get('/api/platform/business-leads/').status_code==403
+    assert client.post(f'/api/platform/business-leads/{lead.id}/approve/',{},format='json').status_code==403
+    admin_mfa = Principal(actors['owner'].id, actors['owner'].email, actors['owner'].full_name, aal='aal2')
+    client.force_authenticate(admin_mfa)
     response=client.post(f'/api/platform/business-leads/{lead.id}/approve/',{},format='json')
     assert response.status_code==201,response.data
     published=response.data['business_id']

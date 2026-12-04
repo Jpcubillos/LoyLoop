@@ -8,7 +8,7 @@ from rest_framework.permissions import AllowAny
 from rest_framework.response import Response
 from rest_framework.throttling import AnonRateThrottle
 from rest_framework.views import APIView
-from .access import account_for, business_for
+from .access import account_for, business_for, require_mfa
 from .api import AuthenticatedView, StrictSerializer
 from .cutover import require_cutover
 from .customer_api import strict, invalid, audited
@@ -60,6 +60,7 @@ def approver(principal):
     account_for(principal)
     if not PlatformBusinessApprover.objects.filter(user_id=principal.id).exists():
         raise PermissionDenied('No tienes permiso para aprobar comercios.')
+    require_mfa(principal)
 
 
 class LeadsView(AuthenticatedView):

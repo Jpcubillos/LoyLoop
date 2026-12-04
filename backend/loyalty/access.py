@@ -3,7 +3,22 @@ from django.db.models.functions import Lower, Trim
 from django.shortcuts import get_object_or_404
 from rest_framework.exceptions import PermissionDenied
 from .models import AppUser, Business
+from config.audit import record_event
 from config.telemetry import tenant
+
+
+def require_mfa(principal, *, tenant_id=None):
+    if getattr(principal, 'aal', 'aal1') != 'aal2':
+        record_event(
+            event='mfa_denied',
+            outcome='denied',
+            actor_id=principal.id,
+            tenant_id=tenant_id,
+        )
+        raise PermissionDenied({
+            'detail': 'Se requiere verificacion en dos pasos (MFA) para continuar.',
+            'code': 'mfa_required',
+        })
 
 
 def account_for(principal):
@@ -32,5 +47,7 @@ def business_for(principal, business_id, roles):
         role = account.business_role
     if role not in roles:
         raise PermissionDenied('No tienes permiso para esta accion en el comercio.')
+    if getattr(business, 'mfa_required', False):
+        require_mfa(principal, tenant_id=business.id)
     tenant.set(business.id)
     return business

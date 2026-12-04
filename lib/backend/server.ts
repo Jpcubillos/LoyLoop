@@ -3,16 +3,16 @@ import { cookies } from 'next/headers';
 
 export const usesDjango = process.env.NEXT_PUBLIC_DJANGO_BUSINESS_API_ENABLED !== 'false';
 export const SESSION_COOKIE='loyloop_backend_access';
-export type BackendSession={id:string;email:string;account_type:'business'|'customer'|null;business_role:'owner'|'manager'|'cashier'|null;business_id:string|null;active:boolean;businesses:{id:string;slug:string;name:string;role:string}[]};
+export type BackendSession={id:string;email:string;account_type:'business'|'customer'|null;business_role:'owner'|'manager'|'cashier'|null;business_id:string|null;active:boolean;aal?:'aal1'|'aal2';is_platform_admin?:boolean;mfa_required?:boolean;mfa_satisfied?:boolean;businesses:{id:string;slug:string;name:string;role:string;mfa_required?:boolean}[]};
 export class BackendError extends Error {
   constructor(public status:number) { super(status===401 ? 'Inicia sesion nuevamente.' : 'No pudimos completar la accion. Revisa tus permisos o los datos.'); }
 }
 
 export async function backendRequest<T>(path:string, method='GET', body?:unknown, bearer?:string, headers?:Record<string,string>):Promise<T> {
   if (!usesDjango) throw new BackendError(503);
-  const publicLead=path==='/business-leads/' && method==='POST';
+  const publicEndpoint=(path==='/business-leads/' || path==='/auth/guard/') && method==='POST';
   const token=bearer ?? (await cookies()).get(SESSION_COOKIE)?.value;
-  if (!token && !publicLead) throw new BackendError(401);
+  if (!token && !publicEndpoint) throw new BackendError(401);
   let base:URL;
   try { base=new URL(process.env.LOYLOOP_DJANGO_API_URL || ''); } catch { throw new BackendError(503); }
   if (base.protocol!=='https:' || base.username || base.password || base.search || base.hash || base.pathname!=='/' || !/^\/[a-zA-Z0-9_/-]+\/(?:\?[a-zA-Z0-9_=&%-]*)?$/.test(path)) throw new BackendError(503);

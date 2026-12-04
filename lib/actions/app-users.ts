@@ -94,4 +94,13 @@ export async function joinBusinessAction(businessId: string) {
   return { ok: true, membershipId: result.id };
 }
 
+export async function updateBusinessSecurityPolicy(formData: FormData) {
+  const business = await backendBusiness();
+  const mfaRequired = formData.get("mfa_required") === "on" || formData.get("mfa_required") === "true";
+  await backendRequest(`/businesses/${business.id}/security/`, "PATCH", {
+    mfaRequired,
+  });
+  revalidatePath("/dashboard/configuracion");
+}
+
 

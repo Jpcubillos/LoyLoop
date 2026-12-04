@@ -1,11 +1,16 @@
 "use client";
 export const usesDjango = process.env.NEXT_PUBLIC_DJANGO_BUSINESS_API_ENABLED !== "false";
 
-export async function syncBackendSession(accessToken: string | null) {
+export type SessionSyncOptions = {
+  scope?: "local" | "global";
+  reason?: "logout" | "password_change" | "recovery";
+};
+
+export async function syncBackendSession(accessToken: string | null, options?: SessionSyncOptions) {
   if (!usesDjango) return;
   const response = await fetch('/api/backend-session', {
     method:'POST', headers:{'Content-Type':'application/json'},
-    body:JSON.stringify({accessToken}),
+    body:JSON.stringify({accessToken, ...(options ?? {})}),
   });
   if (!response.ok) throw new Error('No pudimos verificar tu sesion. Inicia sesion nuevamente.');
 }
