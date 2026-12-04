@@ -162,3 +162,7 @@ Plantillas fijas `confirmed_visits` y `confirmed_purchases` acopladas atómicame
 ## V1 Misiones configurables (LL-30) y visibles — 2026-12-03
 
 Subtareas V1 implementadas bajo gating estricto en servidor (`LOYLOOP_V1_MISSIONS_ENABLED=False` por defecto) y cliente (`NEXT_PUBLIC_LOYLOOP_V1_MISSIONS_ENABLED` / `EXPO_PUBLIC_LOYLOOP_PHASE`). Al editar reglas V1 se incrementa `Mission.rule_version`, mientras `CustomerMission` conserva `frozen_goal`, `frozen_rule_version` y `frozen_rule_snapshot` (incluyendo puntos congelados). Discovery excluye misiones vencidas de ofertas activas preservando `mission_history`. Ver `docs/hus/LL-30.md` y `docs/hus/V1-misiones-visibles.md`.
+
+## LL-99 Verificación de seguridad previa al lanzamiento — 2026-12-03
+
+Integrado job `security-scans` en CI (`.gitleaks.toml`, `npm audit --audit-level=high`, `pip-audit`, `bandit`), autoprueba `test_security_controls.py` y suite PostgreSQL `test_ll99_security.py`. Parcheados `djangorestframework==3.18.2` (0 CVEs en `pip-audit`), `B608` en `adopt_business_schema.py` y parches `npm` no disruptivos (Next actualizado a `15.5.29`, sin `--force`). Veredicto actual: `NO-GO para producción` por hallazgos High breaking-major en `expo-router`/`postcss`, CI remoto y pentest/pruebas físicas pendientes. Ver `docs/hus/LL-99.md` y `docs/hus/RESUMEN-5-HU.md`.

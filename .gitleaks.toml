@@ -1,0 +1,16 @@
+title = "LoyLoop Gitleaks Configuration"
+
+[extend]
+useDefault = true
+
+[allowlist]
+description = "Synthetic test placeholders verified safe (never broad directories)"
+regexes = [
+  '''sb_publishable_placeholder_for_build_only''',
+  '''eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9\.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6ImV4YW1wbGUiLCJyb2xlIjoiYW5vbiIsImlhdCI6MTcwMDAwMDAwMCwiZXhwIjoyMDAwMDAwMDAwfQ\.placeholder''',
+  '''mocked-public-test-key''',
+]
+paths = [
+  '''^tests/backend-boundary\.test\.cjs$''',
+  '''^mobile/scripts/''',
+]

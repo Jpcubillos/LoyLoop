@@ -9,14 +9,19 @@ from django.conf import settings
 from django.core.management import call_command
 from django.core.management.base import BaseCommand,CommandError
 from django.db import connection,transaction
+from psycopg import sql
 from loyalty.migration_ops_v1 import TABLES
 
 
 def fingerprint(table,columns):
-    q=connection.ops.quote_name
-    projection=','.join(q(name) for name in columns)
+    projection=sql.SQL(',').join(sql.Identifier(name) for name in columns)
+    query=sql.SQL(
+        "SELECT encode(sha256(convert_to(coalesce(string_agg(h,'' ORDER BY h),''),'UTF8')),'hex') "
+        "FROM (SELECT encode(sha256(convert_to(row_to_json(t)::text,'UTF8')),'hex') h "
+        "FROM (SELECT {projection} FROM public.{table}) t) fingerprints"
+    ).format(projection=projection,table=sql.Identifier(table))
     with connection.cursor() as cursor:
-        cursor.execute("SELECT encode(sha256(convert_to(coalesce(string_agg(h,'' ORDER BY h),''),'UTF8')),'hex') FROM (SELECT encode(sha256(convert_to(row_to_json(t)::text,'UTF8')),'hex') h FROM (SELECT "+projection+' FROM public.'+q(table)+') t) fingerprints')
+        cursor.execute(query)
         return cursor.fetchone()[0]
 
 
