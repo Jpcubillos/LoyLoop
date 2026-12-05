@@ -588,3 +588,19 @@ test('private mission progress replaces active discovery of the same mission', (
   assert.equal(Array.from(rows, (row) => row.id).join(','), 'started,new');
   assert.match(rows[0].condition, /2 \/ 3.*Vencida.*Premio registrado/);
 });
+
+test('platform approvals and merchant pages require their own role', () => {
+  const {load}=fixture();
+  const {canAccessWorkspace,workspaceHome}=load('lib/auth-access.ts');
+  const owner={active:true,account_type:'business',business_role:'owner',business_id:'a'};
+  const admin={active:true,account_type:null,business_role:null,business_id:null,is_platform_admin:true,mfa_required:true,mfa_satisfied:true};
+  const customer={active:true,account_type:'customer',business_role:null};
+  assert.equal(canAccessWorkspace('/dashboard/solicitudes',owner),false);
+  assert.equal(canAccessWorkspace('/dashboard/solicitudes',admin),true);
+  assert.equal(canAccessWorkspace('/dashboard/solicitudes',{...admin,mfa_satisfied:false}),false);
+  assert.equal(canAccessWorkspace('/dashboard/clientes',admin),false);
+  assert.equal(canAccessWorkspace('/dashboard/configuracion',customer),false);
+  assert.equal(canAccessWorkspace('/c/comercios',customer),true);
+  assert.equal(canAccessWorkspace('/dashboard/clientes',{...owner,active:false}),false);
+  assert.equal(workspaceHome(admin),'/dashboard/solicitudes');
+});

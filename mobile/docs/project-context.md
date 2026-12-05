@@ -168,3 +168,7 @@ Subtareas V1 implementadas bajo gating estricto en servidor (`LOYLOOP_V1_MISSION
 ## LL-99 Verificación de seguridad previa al lanzamiento — 2026-12-03
 
 Integrado job `security-scans` en CI (`.gitleaks.toml`, `npm audit --audit-level=high`, `pip-audit`, `bandit`), autoprueba `test_security_controls.py` y suite PostgreSQL `test_ll99_security.py`. Parcheados `djangorestframework==3.18.2` (0 CVEs en `pip-audit`), `B608` en `adopt_business_schema.py` y parches `npm` no disruptivos (Next actualizado a `15.5.29`, sin `--force`). Veredicto actual: `NO-GO para producción` por hallazgos High breaking-major en `expo-router`/`postcss`, CI remoto y pentest/pruebas físicas pendientes. Ver `docs/hus/LL-99.md` y `docs/hus/RESUMEN-5-HU.md`.
+
+## LL-12 — acceso por rol
+
+El panel distingue cliente, equipo del comercio y administrador de plataforma con la sesión de Django. La administración de solicitudes exige autorización de plataforma y MFA. El catálogo público omite la configuración de gestión y las sedes pausadas. Ver [LL-12](hus/LL-12.md) para las pruebas automatizadas y los recorridos manuales.

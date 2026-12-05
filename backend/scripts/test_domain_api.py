@@ -121,7 +121,9 @@ def main():
 
     biz_url = f'/api/v1/businesses/{business.id}/'
     assert client.get(biz_url).status_code == 200
-    assert client.get(biz_url).data['name'] == business.name
+    public_business = client.get(biz_url).data
+    assert public_business['name'] == business.name
+    assert 'vip_purchase_threshold' not in public_business and 'status' not in public_business
     assert client.patch(biz_url, {'name': 'Hacked'}, format='json').status_code == 403
     client.force_authenticate(actors['cashier'])
     assert client.patch(biz_url, {'name': 'Hacked'}, format='json').status_code == 403
@@ -152,6 +154,12 @@ def main():
     cerrada_after = next(row for row in repeated.data['locations'] if row['name'] == 'Sede cerrada')
     assert norte_after['id'] == saved_location['id'] and norte_after['active'] is True
     assert cerrada_after['active'] is False
+    assert 'vip_purchase_threshold' in client.get(biz_url).data
+    client.force_authenticate(actors['other'])
+    foreign_business = client.get(biz_url).data
+    assert 'vip_purchase_threshold' not in foreign_business
+    assert all(location['active'] for location in foreign_business['locations'])
+    client.force_authenticate(actors['owner'])
     assert patch_res.data['address'] == 'Calle 100 #15-20, Bogota'
     business.refresh_from_db()
     assert business.name == 'Updated Business Name'

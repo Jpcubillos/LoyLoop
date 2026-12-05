@@ -140,6 +140,16 @@ def main():
     assert client.get('/api/v1/platform/business-leads/').status_code == 403
     client.force_authenticate(approver_aal2)
     assert client.get('/api/v1/platform/business-leads/').status_code == 200
+    admin_session = client.get('/api/v1/session/').data
+    assert admin_session['active'] is True and admin_session['is_platform_admin'] is True
+    assert admin_session['business_id'] is None and admin_session['businesses'] == []
+    assert client.get(f'/api/v1/businesses/{biz_a.id}/memberships/').status_code == 403
+    client.force_authenticate(owner_a)
+    assert client.get('/api/v1/platform/business-leads/').status_code == 403
+    assert client.get(f'/api/v1/businesses/{biz_a.id}/memberships/').status_code == 200
+    client.force_authenticate(cust_a)
+    assert client.get('/api/v1/platform/business-leads/').status_code == 403
+    assert client.get(f'/api/v1/businesses/{biz_a.id}/memberships/').status_code == 403
 
     # 99-TENANT & Function-level ACLs across roles + mass assignment
     client.force_authenticate(owner_b)

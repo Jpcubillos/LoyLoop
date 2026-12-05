@@ -5,18 +5,12 @@ import { useEffect, useState } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
 import { Building2, KeyRound, ShieldCheck, Store, UserRound } from "lucide-react";
 import { supabase } from "@/lib/supabase/client";
-import { sanitizeNextPath } from "@/lib/auth-access";
+import { canAccessWorkspace, sanitizeNextPath, workspaceHome, type WorkspaceSession } from "@/lib/auth-access";
 
 type AuthMode = "client" | "team" | "business";
 type AuthStep = "credentials" | "mfa_verify" | "mfa_enroll" | "recovery_request" | "recovery_update";
 
-type SessionInfo = {
-  active: boolean;
-  account_type: "business" | "customer" | null;
-  business_role: string | null;
-  mfa_required?: boolean;
-  mfa_satisfied?: boolean;
-};
+type SessionInfo = WorkspaceSession;
 
 const RECOVERY_NOTICE =
   "Si existe una cuenta asociada a ese correo, recibiras instrucciones para restablecer tu acceso.";
@@ -118,10 +112,11 @@ export function AuthForm() {
   }
 
   async function finishAuthorizedNavigation(appUser: SessionInfo) {
-    const fallbackPath = appUser.account_type === "business" ? "/dashboard" : "/c";
+    const fallbackPath = workspaceHome(appUser);
     const destination = sanitizeNextPath(searchParams.get("next"), fallbackPath);
     setFeedback("Sesion iniciada.");
-    router.push(destination);
+    const route = new URL(destination, window.location.origin);
+    router.push(route.origin === window.location.origin && canAccessWorkspace(route.pathname, appUser) ? destination : fallbackPath);
     router.refresh();
   }
 
@@ -155,11 +150,11 @@ export function AuthForm() {
       }
 
       await syncBackendSession(result.data.session.access_token);
-      if (mode === "client") {
+      let appUser = await getAppUser();
+      if (mode === "client" && !appUser?.is_platform_admin && appUser?.account_type !== "business") {
         await ensureCustomerProfile();
+        appUser = await getAppUser();
       }
-
-      const appUser = await getAppUser();
       if (!appUser?.active) {
         await syncBackendSession(null, { scope: "local", reason: "logout" }).catch(() => {});
         await supabase.auth.signOut({ scope: "local" });
@@ -167,17 +162,17 @@ export function AuthForm() {
         return;
       }
 
-      if (mode === "team" && appUser.account_type !== "business") {
+      if (mode === "team" && appUser.account_type !== "business" && !appUser.is_platform_admin) {
         await syncBackendSession(null, { scope: "local", reason: "logout" }).catch(() => {});
         await supabase.auth.signOut({ scope: "local" });
-        setFeedback("Este correo no pertenece al equipo de un comercio.");
+        setFeedback("Este correo no tiene acceso a un comercio ni a la administracion de LoyLoop.");
         return;
       }
 
-      if (mode === "client" && appUser.account_type !== "customer") {
+      if (mode === "client" && (appUser.is_platform_admin || appUser.account_type !== "customer")) {
         await syncBackendSession(null, { scope: "local", reason: "logout" }).catch(() => {});
         await supabase.auth.signOut({ scope: "local" });
-        setFeedback("Este correo esta registrado como usuario de comercio.");
+        setFeedback("Para esta cuenta, usa la opcion Equipo.");
         return;
       }
 
@@ -497,7 +492,7 @@ export function AuthForm() {
       <div className="mb-6">
         <p className="text-sm font-bold text-brand-600">LoyLoop</p>
         <h1 className="mt-2 text-3xl font-black text-ink">
-          {mode === "client" ? "Entrar como cliente" : mode === "team" ? "Acceso del comercio" : "Registrar comercio"}
+          {mode === "client" ? "Entrar como cliente" : mode === "team" ? "Acceso de equipos y administracion" : "Registrar comercio"}
         </h1>
         <p className="mt-2 text-sm leading-6 text-muted">
           {mode === "client"

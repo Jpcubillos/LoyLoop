@@ -53,7 +53,7 @@ class SessionView(AuthenticatedView):
             'mfa_satisfied': aal == 'aal2',
             'session_id': str(request.user.session_id) if getattr(request.user, 'session_id', None) else None,
             'expires_at': getattr(request.user, 'token_exp', 0) or None,
-            'active':bool(selected or account and account.active)})
+            'active':bool(is_platform_admin or selected or account and account.active)})
 
 
 def ensure_customer(principal):

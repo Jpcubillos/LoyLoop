@@ -1,37 +1,22 @@
 "use client";
 import { syncBackendSession, backendClient } from "@/lib/backend/client";
 
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { usePathname, useRouter } from "next/navigation";
 import { ShieldAlert } from "lucide-react";
 import { supabase } from "@/lib/supabase/client";
-import { canAccessDashboard, type BusinessRole } from "@/lib/auth-access";
+import { canAccessWorkspace, workspaceHome, type WorkspaceSession } from "@/lib/auth-access";
 
-type AccountType = "business" | "customer";
-
-type SessionPayload = {
-  email: string;
-  account_type: AccountType | null;
-  business_role: BusinessRole | null;
-  active: boolean;
-  mfa_required?: boolean;
-  mfa_satisfied?: boolean;
-};
-
-export function AuthGate({
-  children,
-  allow
-}: {
-  children: React.ReactNode;
-  allow: AccountType[];
-}) {
-  const router = useRouter();
+export function AuthGate({ children }: { children: React.ReactNode }) {
   const pathname = usePathname();
+  return <WorkspaceGate key={pathname} pathname={pathname}>{children}</WorkspaceGate>;
+}
+
+function WorkspaceGate({ pathname, children }: { pathname: string; children: React.ReactNode }) {
+  const router = useRouter();
   const [status, setStatus] = useState<"checking" | "allowed" | "denied">("checking");
   const [message, setMessage] = useState("Validando sesion...");
   const checkingRef = useRef<Promise<void> | null>(null);
-
-  const allowKey = useMemo(() => allow.join(","), [allow]);
 
   useEffect(() => {
     let mounted = true;
@@ -50,12 +35,11 @@ export function AuthGate({
         return;
       }
 
-      let appUser: (SessionPayload & { account_type: AccountType }) | null = null;
+      let appUser: WorkspaceSession | null = null;
       let error: unknown = null;
       try {
         await syncBackendSession(sessionToken);
-        const session = await backendClient<SessionPayload>("/session/");
-        if (session.account_type) appUser = { ...session, account_type: session.account_type };
+        appUser = await backendClient<WorkspaceSession>("/session/");
       } catch (failure) {
         error = failure;
       }
@@ -80,12 +64,14 @@ export function AuthGate({
         return;
       }
 
-      if (!allow.includes(appUser.account_type)) {
-        router.replace(appUser.account_type === "business" ? "/dashboard" : "/c");
-        return;
-      }
-
-      if (appUser.account_type === "business" && pathname.startsWith("/dashboard") && !canAccessDashboard(pathname, appUser.business_role)) {
+      if (!canAccessWorkspace(pathname, appUser)) {
+        const home = workspaceHome(appUser);
+        if (pathname === "/dashboard" || pathname === "/c") {
+          if (home !== pathname && canAccessWorkspace(home, appUser)) {
+            router.replace(home);
+            return;
+          }
+        }
         setMessage("Tu rol no tiene permiso para entrar a este apartado.");
         setStatus("denied");
         return;
@@ -121,7 +107,7 @@ export function AuthGate({
       mounted = false;
       listener.subscription.unsubscribe();
     };
-  }, [allowKey, pathname, router]);
+  }, [pathname, router]);
 
   if (status === "checking") {
     return (

@@ -1,4 +1,5 @@
 "use client";
+import { canAccessWorkspace, workspaceHome, PLATFORM_APPROVALS, type WorkspaceSession } from "@/lib/auth-access";
 import { usesDjango, syncBackendSession, backendClient } from "@/lib/backend/client";
 
 import Link from "next/link";
@@ -43,23 +44,23 @@ const navGroups = [
     items: [
       { label: "Validar QR", href: "/dashboard/validar", icon: ScanLine },
       { label: "QR del comercio", href: "/dashboard/qr", icon: QrCode },
-      { label: "Solicitudes", href: "/dashboard/solicitudes", icon: ClipboardList },
+      { label: "Solicitudes", href: PLATFORM_APPROVALS, icon: ClipboardList },
       { label: "Configuración", href: "/dashboard/configuracion", icon: Settings }
     ]
   }
 ];
 
-const navItems = navGroups.flatMap((group) => group.items);
-
 export function DashboardShell({ children }: { children: React.ReactNode }) {
   const pathname = usePathname();
+  const [access, setAccess] = useState<WorkspaceSession | null>(null);
   const [businessName, setBusinessName] = useState("Comercio");
 
   useEffect(() => {
     let active = true;
-    backendClient<{ business_id: string | null; businesses: { id: string; name: string }[] }>("/session/")
+    backendClient<WorkspaceSession & { business_id: string | null; businesses: { id: string; name: string }[] }>("/session/")
       .then((session) => {
         if (!active) return;
+        setAccess(session);
         const found = session.businesses?.find((b) => b.id === session.business_id) ?? session.businesses?.[0];
         if (found?.name) setBusinessName(found.name);
       })
@@ -69,7 +70,16 @@ export function DashboardShell({ children }: { children: React.ReactNode }) {
     };
   }, []);
 
-  const initials = businessName
+  const groups = navGroups.map((group) => ({
+    ...group,
+    items: access ? group.items.filter((item) => canAccessWorkspace(item.href, access)) : [],
+  })).filter((group) => group.items.length > 0);
+  const navItems = groups.flatMap((group) => group.items);
+  const home = access ? workspaceHome(access) : "/dashboard";
+  const isPlatform = pathname === PLATFORM_APPROVALS;
+  const label = isPlatform ? "Administracion LoyLoop" : businessName;
+
+  const initials = label
     .split(/\s+/)
     .filter(Boolean)
     .slice(0, 2)
@@ -90,12 +100,12 @@ export function DashboardShell({ children }: { children: React.ReactNode }) {
     <main className="admin-shell text-ink">
       <div className="grid min-h-screen lg:grid-cols-[272px_minmax(0,1fr)]">
         <aside className="admin-sidebar sticky top-0 hidden h-screen flex-col border-r border-[#F5CED3] lg:flex">
-          <Link href="/dashboard" className="flex h-20 items-center border-b border-[#F5CED3] px-6" aria-label="LoyLoop, ir al inicio">
+          <Link href={home} className="flex h-20 items-center border-b border-[#F5CED3] px-6" aria-label="LoyLoop, ir al inicio">
             <LoyLoopLogo />
           </Link>
 
           <nav className="flex-1 space-y-7 overflow-y-auto px-4 py-7" aria-label="Navegación de administración">
-            {navGroups.map((group) => (
+            {groups.map((group) => (
               <div key={group.label}>
                 <p className="mb-2 px-3 text-[10px] font-bold uppercase tracking-[.18em] text-[#9F6873]">{group.label}</p>
                 <div className="space-y-1">
@@ -136,7 +146,7 @@ export function DashboardShell({ children }: { children: React.ReactNode }) {
         <section className="min-w-0">
           <header className="sticky top-0 z-20 border-b border-line bg-white/95 backdrop-blur-md">
             <div className="flex h-20 items-center justify-between gap-4 px-4 sm:px-6 lg:px-8">
-              <Link href="/dashboard" className="lg:hidden" aria-label="LoyLoop, ir al inicio">
+              <Link href={home} className="lg:hidden" aria-label="LoyLoop, ir al inicio">
                 <LoyLoopLogo />
               </Link>
               <div className="hidden items-center gap-3 lg:flex">
@@ -144,19 +154,19 @@ export function DashboardShell({ children }: { children: React.ReactNode }) {
                   <Store className="h-5 w-5" />
                 </span>
                 <div>
-                  <p className="text-sm font-bold">{businessName}</p>
-                  <p className="text-xs text-muted">Panel del comercio</p>
+                  <p className="text-sm font-bold">{label}</p>
+                  <p className="text-xs text-muted">{isPlatform ? "Plataforma" : "Panel del comercio"}</p>
                 </div>
               </div>
               <div className="flex items-center gap-2 sm:gap-3">
-                <Link
+                {access && canAccessWorkspace("/dashboard/qr", access) && <Link
                   href="/dashboard/qr"
                   className="hidden items-center gap-2 rounded-[14px] border border-brand-100 bg-brand-50 px-3.5 py-2.5 text-xs font-semibold text-brand-700 transition hover:bg-brand-100 sm:inline-flex"
                 >
                   <QrCode className="h-4 w-4" />
                   QR del comercio
-                </Link>
-                <span className="grid h-10 w-10 place-items-center rounded-full bg-gradient-to-br from-brand-500 to-brand-600 text-xs font-bold text-white shadow-[0_5px_14px_rgba(250,64,89,.2)]" aria-label={businessName}>
+                </Link>}
+                <span className="grid h-10 w-10 place-items-center rounded-full bg-gradient-to-br from-brand-500 to-brand-600 text-xs font-bold text-white shadow-[0_5px_14px_rgba(250,64,89,.2)]" aria-label={label}>
                   {initials}
                 </span>
                 <button

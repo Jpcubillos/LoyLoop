@@ -100,21 +100,35 @@ def _serialize_location(loc):
 
 class BusinessCatalogView(DomainView):
     def get(self, request, business_id=None):
-        fields = ('id', 'slug', 'name', 'category', 'description', 'address', 'city', 'logo_url',
-                  'vip_purchase_threshold', 'at_risk_days', 'inactive_days',
-                  'is_published', 'timezone', 'opening_hours')
-        if business_id:
-            business = get_object_or_404(Business, pk=business_id)
+        public_fields = ('id', 'slug', 'name', 'category', 'description', 'address', 'city', 'logo_url',
+                         'is_published', 'timezone', 'opening_hours')
+        if not business_id:
+            rows = Business.objects.filter(is_published=True).order_by('name', 'id').values(*public_fields)[:100]
+            return Response([{**item, 'id': str(item['id'])} for item in rows])
+
+        try:
+            business = business_for(request.user, business_id, {'owner', 'manager'})
+        except PermissionDenied:
+            business = get_object_or_404(Business, pk=business_id, is_published=True)
+            private = False
+        else:
+            private = True
+
+        data = {field: getattr(business, field) for field in public_fields}
+        data['id'] = str(business.id)
+        data['maps_url'] = build_maps_url(address=business.address, city=business.city)
+        locations = business.locations.all() if private else business.locations.filter(active=True)
+        data['locations'] = [_serialize_location(location) for location in locations]
+        if private:
             plan = BusinessPlanAssignment.objects.filter(business_id=business.id).first()
-            data = {field: str(getattr(business,field)) if field=='id'
-                    else getattr(business,field) for field in fields}
-            data['status'] = plan.status if plan else ('active' if business.owner_user_id else 'trial')
-            data['maps_url'] = build_maps_url(address=business.address, city=business.city)
-            data['locations'] = [_serialize_location(loc) for loc in business.locations.all()]
-            data['available_categories'] = list(BUSINESS_CATEGORIES)
-            return Response(data)
-        return Response([{'id':str(item['id']),**{k:v for k,v in item.items() if k!='id'}}
-                         for item in Business.objects.filter(is_published=True).order_by('name','id').values(*fields)[:100]])
+            data.update(
+                status=plan.status if plan else ('active' if business.owner_user_id else 'trial'),
+                vip_purchase_threshold=business.vip_purchase_threshold,
+                at_risk_days=business.at_risk_days,
+                inactive_days=business.inactive_days,
+                available_categories=list(BUSINESS_CATEGORIES),
+            )
+        return Response(data)
 
     def patch(self, request, business_id):
         business = business_for(request.user, business_id, {'owner'})
