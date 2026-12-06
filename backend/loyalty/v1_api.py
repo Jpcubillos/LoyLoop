@@ -11,7 +11,7 @@ from rest_framework.exceptions import PermissionDenied, MethodNotAllowed
 from rest_framework.response import Response
 from .throttles import PrincipalScopedThrottle
 
-from .access import account_for, business_for
+from .access import account_for, business_for, staff_location, scoped_locations
 from .admin_api import approver
 from .api import AuthenticatedView, ensure_customer
 from .cutover import require_domain
@@ -19,6 +19,8 @@ from .domain_services import (invalid, strict, record_confirmed_activity,
     activity_result, issue_identification, consume_identification, audit_success,
     get_active_award_rule, set_business_award_rule, reverse_confirmed_activity, set_local_tier_rule)
 from .tier_policy import current_policy, member_progress, LEVELS
+from .plan_policy import catalog
+from .xp_policy import customer_progress
 from .location_validators import (
     BUSINESS_CATEGORIES,
     build_maps_url,
@@ -46,6 +48,11 @@ def customer_for(principal):
     if account and account.account_type != 'customer':
         raise PermissionDenied('La cuenta no tiene acceso al espacio del cliente.')
     return ensure_customer(principal)
+
+
+class MyXPView(DomainView):
+    def get(self, request):
+        return Response(customer_progress(customer_for(request.user)))
 
 
 class MyProfileView(DomainView):
@@ -255,10 +262,11 @@ class BusinessCatalogView(DomainView):
 class BusinessLocationsView(DomainView):
     def get(self, request, business_id, location_id=None):
         business = business_for(request.user, business_id, {'owner', 'manager', 'cashier'})
+        rows = scoped_locations(request.user, business)
         if location_id:
-            loc = get_object_or_404(BusinessLocation, pk=location_id, business=business)
+            loc = get_object_or_404(rows, pk=location_id)
             return Response(_serialize_location(loc))
-        return Response([_serialize_location(loc) for loc in business.locations.all()[:100]])
+        return Response([_serialize_location(loc) for loc in rows[:100]])
 
     def post(self, request, business_id, location_id=None):
         if location_id:
@@ -547,6 +555,7 @@ class MerchantPointsView(DomainView):
         if not key:
             invalid('Se requiere Idempotency-Key para registrar actividad.')
         value = serializer.validated_data
+        staff_location(request.user, business, value.get('locationId'))
         receipt, created = record_confirmed_activity(business=business,
             membership_id=value['membershipId'], actor_id=request.user.id, reference=key,
             points=value.get('pointsAwarded'), stamps=value.get('stampsAdded'),
@@ -558,12 +567,17 @@ class MerchantPointsView(DomainView):
 
     def get(self, request, business_id):
         business = business_for(request.user, business_id, {'owner','manager'})
-        rows = ActivityReceipt.objects.filter(business=business).order_by('-created_at','id')[:100]
+        rows = ActivityReceipt.objects.filter(business=business)
+        account = account_for(request.user)
+        if account and business.owner_user_id != request.user.id and account.location_scope:
+            rows = rows.filter(location_id__in=account.location_scope)
+        rows = rows.order_by('-created_at','id')[:100]
         return Response([{'id': str(row.id), 'membershipCustomerId': str(row.customer_id),
                           'activityType': row.activity_type,
                           'status': row.status,
                           'pointsAwarded': row.points_awarded, 'stampsAwarded': row.stamps_awarded,
-                          'ruleVersion': row.rule_version,
+                          'ruleVersion': row.rule_version, 'xpAwarded': row.xp_awarded, 'actorId': str(row.actor_id),
+                          'reversedBy': str(row.reversed_by) if row.reversed_by else None,
                           'locationSnapshot': row.location_snapshot or None,
                           'reversed': bool(row.reversed_at),
                           'reversedAt': row.reversed_at.isoformat() if row.reversed_at else None,
@@ -676,6 +690,10 @@ class ReverseActivityView(DomainView):
         business = business_for(request.user, business_id, {'owner','manager'})
         strict(request.data, ['reason'])
         reason = request.data.get('reason', '')
+        receipt = get_object_or_404(ActivityReceipt,business=business,pk=receipt_id)
+        account = account_for(request.user)
+        if account and business.owner_user_id != request.user.id and account.location_scope and str(receipt.location_id) not in account.location_scope:
+            raise PermissionDenied('La actividad no pertenece a una sede autorizada.')
         result = reverse_confirmed_activity(business=business, receipt_id=receipt_id, actor_id=request.user.id, reason=reason)
         return Response(result, status=200)
 
@@ -742,7 +760,8 @@ class IdentityVerifyView(DomainView):
 
     def post(self, request, business_id):
         business=business_for(request.user,business_id,{'owner','manager','cashier'})
-        strict(request.data,['code'])
+        strict(request.data,['code','locationId'])
+        staff_location(request.user,business,request.data.get('locationId'))
         return Response(consume_identification(business=business,
                                                operator_id=request.user.id,
                                                submitted_code=request.data.get('code')))
@@ -753,8 +772,7 @@ PLAN_CODES=('STARTER','GROWTH','PRO')
 
 class PlanCatalogView(DomainView):
     def get(self, request):
-        # No price/feature entitlements were commercially approved for the MVP.
-        return Response([{'code':name,'billing':'manual','price':None} for name in PLAN_CODES])
+        return Response(catalog())
 
 
 class BusinessPlanView(DomainView):
@@ -762,7 +780,7 @@ class BusinessPlanView(DomainView):
         if not PlatformBusinessApprover.objects.filter(user_id=request.user.id).exists():
             business_for(request.user,business_id,{'owner','manager'})
         else:
-            account_for(request.user)
+            approver(request.user)
             get_object_or_404(Business,pk=business_id)
         plan=BusinessPlanAssignment.objects.filter(business_id=business_id).first()
         return Response({'businessId':str(business_id),'planCode':plan.plan_code if plan else None,
@@ -779,11 +797,19 @@ class BusinessPlanView(DomainView):
         value.is_valid(raise_exception=True)
         with transaction.atomic():
             Business.objects.select_for_update().get(pk=business.pk)
-            plan,created=BusinessPlanAssignment.objects.update_or_create(
-                business=business,defaults={'plan_code':value.validated_data['planCode'],
-                    'status':value.validated_data['status'],
-                    'updated_by':request.user.id,'updated_at':timezone.now()})
-            audit_success(request.user.id,business.id)
+            plan = BusinessPlanAssignment.objects.filter(business=business).first()
+            created = plan is None
+            if created:
+                plan = BusinessPlanAssignment(business=business)
+            if created or (plan.plan_code, plan.status) != (value.validated_data['planCode'], value.validated_data['status']):
+                now = timezone.now()
+                plan.change_history = [*(plan.change_history or []), {'previousPlan': None if created else plan.plan_code, 'previousStatus': None if created else plan.status, 'planCode': value.validated_data['planCode'], 'status': value.validated_data['status'], 'actorId': str(request.user.id), 'at': now.isoformat()}]
+                plan.plan_code = value.validated_data['planCode']
+                plan.status = value.validated_data['status']
+                plan.updated_by = request.user.id
+                plan.updated_at = now
+                plan.save()
+                audit_success(request.user.id,business.id)
         return Response({'businessId':str(business.id),'planCode':plan.plan_code,
                          'status':plan.status},status=201 if created else 200)
 

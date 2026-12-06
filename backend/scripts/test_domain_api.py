@@ -437,6 +437,12 @@ def main():
     assert act_res.status_code == 201, act_res.data
     assert act_res.data['ruleVersion'] == 2
     receipt_id = act_res.data['id']
+    xp_receipt=ActivityReceipt.objects.get(pk=receipt_id)
+    assert xp_receipt.xp_awarded==20 and xp_receipt.xp_rule_version==1
+    client.force_authenticate(actors['customer'])
+    xp_before_reverse=client.get('/api/v1/me/xp/')
+    assert xp_before_reverse.status_code==200 and xp_before_reverse.data['xp']>=20
+    client.force_authenticate(actors['cashier'])
 
     membership.refresh_from_db()
     assert membership.points_balance == prev_points + 25  # 220
@@ -474,6 +480,9 @@ def main():
     rev_res = client.post(reverse_url, {'reason': 'Ticket anulado por error de caja'}, format='json')
     assert rev_res.status_code == 200, rev_res.data
     assert rev_res.data['ok'] is True
+    client.force_authenticate(actors['customer'])
+    assert client.get('/api/v1/me/xp/').data['xp']==xp_before_reverse.data['xp']-20
+    client.force_authenticate(actors['owner'])
 
     # Reversal cannot be repeated
     assert client.post(reverse_url, {'reason': 'Ticket anulado por error de caja'}, format='json').status_code == 409
@@ -1081,6 +1090,9 @@ def main():
     assert IdentityChallenge.objects.filter(customer_id=customer.id).count()==0
     assert not BusinessMembership.objects.filter(customer_id=customer.id).exists()
 
+    with connection.cursor() as cursor:
+        cursor.execute("SELECT has_table_privilege('loyloop_backend','public.security_audit_events','INSERT'), has_table_privilege('loyloop_backend','public.security_audit_events','UPDATE'), has_table_privilege('authenticated','public.security_audit_events','INSERT')")
+        assert cursor.fetchone()==(True,False,False)
     print('LL domain API/PG: contract, tenant/role isolation, idempotency, concurrency, cycles, QR and plans PASS.')
 
 

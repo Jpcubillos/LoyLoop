@@ -8,7 +8,8 @@ from rest_framework.exceptions import PermissionDenied
 from rest_framework.response import Response
 from .throttles import PrincipalScopedThrottle
 
-from .access import business_for, account_for
+from .access import business_for, account_for, staff_location
+from .plan_policy import entitlement
 from .api import AuthenticatedView, ensure_customer
 from .domain_services import (invalid, strict, segment, eligible_campaign,
     eligible_reward, stamp_card, audit_success, issue_claim, claim_result, confirm_claim,
@@ -33,6 +34,9 @@ class MembershipView(AuthenticatedView):
         business = get_object_or_404(Business.objects.filter(is_published=True).exclude(id__in=inactive_biz_ids), pk=business_id)
         with transaction.atomic():
             customer = ensure_customer(request.user)
+            Business.objects.select_for_update().get(pk=business.pk)
+            if not BusinessMembership.objects.filter(customer=customer,business=business).exists():
+                entitlement(business, 'memberships', count=BusinessMembership.objects.filter(business=business).count())
             membership, created = BusinessMembership.objects.get_or_create(
                 customer=customer, business=business, defaults={'tier': 'Miembro'})
             if created:
@@ -71,8 +75,9 @@ class ValidateClaimView(AuthenticatedView):
     def post(self, request, business_id):
         require_domain()
         business = business_for(request.user, business_id, {'owner','manager','cashier'})
-        strict(request.data, ['code'])
-        result = confirm_claim(business=business, code=request.data.get('code'), actor_id=request.user.id)
+        strict(request.data, ['code','locationId'])
+        location = staff_location(request.user,business,request.data.get('locationId'))
+        result = confirm_claim(business=business, code=request.data.get('code'), actor_id=request.user.id,location=location)
         return Response({'ok':result['ok'], 'message':result['message']}, status=result['httpStatus'])
 
 
@@ -83,8 +88,9 @@ class PreviewClaimView(AuthenticatedView):
     def post(self, request, business_id):
         require_domain()
         business = business_for(request.user, business_id, {'owner','manager','cashier'})
-        strict(request.data, ['code'])
-        result = preview_claim(business=business, code=request.data.get('code'))
+        strict(request.data, ['code','locationId'])
+        location = staff_location(request.user,business,request.data.get('locationId'))
+        result = preview_claim(business=business, code=request.data.get('code'),location=location)
         return Response(result, status=200)
 
 

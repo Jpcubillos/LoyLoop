@@ -7,6 +7,10 @@ export type DashboardReward = {
   type: string;
   typeValue: string;
   claimAction?: string | null;
+  minimumTier?: string;
+  minimumStamps?: number;
+  locationScope?: string[];
+  offerVersion?: number;
   description: string;
   requirement: string;
   audience: string;
@@ -50,6 +54,10 @@ export type DashboardCampaign = {
   type: string;
   typeValue: string;
   claimAction?: string | null;
+  minimumTier?: string;
+  minimumStamps?: number;
+  locationScope?: string[];
+  offerVersion?: number;
   description: string;
   audience: string;
   audienceSegment: string;
@@ -186,6 +194,7 @@ export async function getDashboardRewards(): Promise<DashboardReward[]> {
     type: reward.type === "product" ? "Producto gratis" : reward.type === "discount" ? "Descuento" : reward.type === "credit" ? "Credito" : "Puntos",
     typeValue: reward.type,
     claimAction: reward.claim_action ?? null,
+    minimumTier: reward.minimum_tier, minimumStamps: reward.minimum_stamps, locationScope: reward.location_scope, offerVersion: reward.offer_version,
     description: reward.description ?? "Beneficio disponible en este comercio.",
     requirement: reward.points_required ? `${reward.points_required} puntos acumulados (no se gastan)` : reward.description ?? "Disponible para miembros",
     audience: getSegmentLabel(reward.audience_segment),
@@ -241,6 +250,7 @@ export async function getDashboardCampaigns(): Promise<DashboardCampaign[]> {
       type: isPoints ? "Puntos" : "Descuento",
       typeValue: campaign.type,
       claimAction: campaign.claim_action ?? campaign.type,
+      minimumTier: campaign.minimum_tier, minimumStamps: campaign.minimum_stamps, locationScope: campaign.location_scope, offerVersion: campaign.offer_version,
       description: campaign.description ?? "Campana comercial",
       audience: getSegmentLabel(campaign.audience_segment),
       audienceSegment: campaign.audience_segment ?? "active",

@@ -1,6 +1,6 @@
 """Versioned domain contracts. /api/legacy routes remain in loyalty.urls."""
 from django.urls import path
-from .v1_api import (MyProfileView, BusinessCatalogView, BusinessLocationsView,
+from .v1_api import (MyProfileView, MyXPView, BusinessCatalogView, BusinessLocationsView,
     BusinessPreviewView, BusinessLogoUploadView, BusinessLogoWriteView, MyAvatarView, MyMembershipsView,
     MerchantMembershipsView, MyPointsView, MyMissionsView, MerchantPointsView,
     MyStampCardsView, MerchantStampCardsView, IdentityIssueView,
@@ -18,6 +18,7 @@ urlpatterns=[
     path('session/revoke/',SessionRevokeView.as_view()),
     path('auth/guard/',PublicAuthGuardView.as_view()),
     path('me/profile/',MyProfileView.as_view()),
+    path('me/xp/',MyXPView.as_view()),
     path('me/avatar/',MyAvatarView.as_view()),
     path('me/memberships/',MyMembershipsView.as_view()),
     path('me/points/',MyPointsView.as_view()),

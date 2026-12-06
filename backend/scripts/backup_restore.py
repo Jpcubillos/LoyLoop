@@ -9,6 +9,10 @@ from pathlib import Path
 import subprocess
 import uuid
 import time
+try:
+    from .encrypted_backup import load_key, encrypted_dump, decrypt_archive, file_sha256, prune_verified
+except ImportError:
+    from encrypted_backup import load_key, encrypted_dump, decrypt_archive, file_sha256, prune_verified
 
 from dotenv import dotenv_values
 import psycopg
@@ -33,16 +37,23 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument('--backend-dir', type=Path, default=Path(__file__).resolve().parents[1])
     parser.add_argument('--restore-isolated', action='store_true', required=True)
+    parser.add_argument('--encrypted', action='store_true', help='Encrypt dump while it is exported; requires LOYLOOP_BACKUP_KEY')
+    parser.add_argument('--retention-days', type=int, help='Prune only verified encrypted archives after a successful restore')
     args = parser.parse_args()
+    if args.retention_days is not None and (not args.encrypted or not 1 <= args.retention_days <= 3650):
+        parser.error("Retention requires encrypted mode and 1–3650 days")
+    key = load_key() if args.encrypted else None
     root = args.backend_dir.resolve()
     env = dotenv_values(root/'.env', interpolate=False)
     certificate = root/'supabase-ca.crt'
     stamp = datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%SZ')+'-'+uuid.uuid4().hex[:6]
     directory = root/'.docker/backups'/stamp
-    directory.mkdir(parents=True, exist_ok=False)
+    directory.mkdir(parents=True, exist_ok=False, mode=0o700)
+    directory.chmod(0o700)
     DIAGNOSTIC = directory/'private-diagnostic.log'
     passfile = directory/'temporary.pgpass'
-    archive = directory/'database.dump'
+    archive = directory/('database.dump.enc' if key else 'database.dump')
+    verified = False
     container = 'loyloop-restore-'+stamp.lower()
     source_connection = None
     created = False
@@ -76,8 +87,7 @@ def main():
         passfile.write_text(':'.join(value.replace('\\','\\\\').replace(':','\\:') for value in fields)+'\n', encoding='utf-8')
         passfile.chmod(0o600)
         if os.environ.get('PGHOSTADDR'): ipaddress.ip_address(os.environ['PGHOSTADDR'])
-        with archive.open('wb') as output:
-            docker(['run','--rm',*(['--env','PGHOSTADDR'] if os.environ.get('PGHOSTADDR') else []),'--read-only','--tmpfs','/tmp:rw,noexec,nosuid,size=32m',
+        dump_args = ['run','--rm',*(['--env','PGHOSTADDR'] if os.environ.get('PGHOSTADDR') else []),'--read-only','--tmpfs','/tmp:rw,noexec,nosuid,size=32m',
                     '--mount',f'type=bind,src={passfile},dst=/run/secrets/pgpass,readonly',
                     '--mount',f'type=bind,src={certificate},dst=/run/secrets/ca.crt,readonly',
                     '--env','PGSSLMODE=verify-full','--env','PGSSLROOTCERT=/run/secrets/ca.crt',
@@ -85,7 +95,12 @@ def main():
                     'umask 077; cp /run/secrets/pgpass /tmp/pgpass; export PGPASSFILE=/tmp/pgpass; exec "$@"',
                     'sh','pg_dump','--host',params['host'],'--port',params['port'],'--username',params['user'],
                     '--dbname',params['dbname'],'--format=custom','--no-owner','--no-privileges',
-                    '--schema=public','--schema=auth','--schema=storage','--snapshot',snapshot], output=output)
+                    '--schema=public','--schema=auth','--schema=storage','--snapshot',snapshot]
+        if key:
+            encrypted_dump(['docker', *dump_args], archive, key, DIAGNOSTIC)
+        else:
+            with archive.open('wb') as output:
+                docker(dump_args, output=output)
         source_connection.rollback()
         source_connection.close()
         source_connection = None
@@ -120,7 +135,7 @@ def main():
         # Restore reads archive bytes over stdin. No network or source credentials
         # are available to the restore target.
         docker(['exec','-i',container,'pg_restore','-U','postgres','-d','loyloop_restore',
-                '--no-owner','--no-privileges','--exit-on-error'], input=archive.read_bytes())
+                '--no-owner','--no-privileges','--exit-on-error'], input=decrypt_archive(archive,key) if key else archive.read_bytes())
         restored = {}
         restored_fingerprints = {}
         for schema,table in tables:
@@ -135,15 +150,20 @@ def main():
         if fingerprints != restored_fingerprints:
             raise RuntimeError('Restored content fingerprints differ from source snapshot')
         report = {'timestamp_utc':stamp, 'source_version':version,
-                  'scope':['public','auth','storage'], 'archive_sha256':hashlib.sha256(archive.read_bytes()).hexdigest(),
+                  'scope':['public','auth','storage'], 'archive_sha256':file_sha256(archive), 'encryption':'AES-256-GCM' if key else 'none',
                   'table_counts':counts, 'restored_table_counts':restored,
                   'content_sha256':fingerprints, 'restored_content_sha256':restored_fingerprints,
                   'isolated_network':'none', 'restore':'passed',
                   'excluded':['Storage object binaries','project configuration','global roles/privileges','schemas outside selected scope']}
         (directory/'evidence.json').write_text(json.dumps(report,indent=2),encoding='utf-8')
+        verified = True
+        if args.retention_days is not None:
+            print('Verified encrypted archives pruned:',prune_verified(directory.parent,args.retention_days))
         print('Consistent logical backup and network-isolated restore passed (counts and content SHA256). Tables verified:',len(tables))
         print('Private artifact directory:',directory)
     finally:
+        if key and not verified:
+            archive.unlink(missing_ok=True)
         if source_connection is not None:
             source_connection.rollback()
             source_connection.close()

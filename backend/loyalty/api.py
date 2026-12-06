@@ -15,9 +15,10 @@ from config.audit import record_event
 from .access import account_for, business_for
 from .cutover import require_cutover
 from .domain_services import Conflict, evaluate_offer_preview
+from .plan_policy import entitlement
 from .models import (AppUser, CustomerIdentity, CustomerMission, CustomerProfile,
                      Reward, Mission, MissionCompletion, Campaign, Business,
-                     PlatformBusinessApprover, RewardRedemption, CampaignRedemption)
+                     PlatformBusinessApprover, RewardRedemption, CampaignRedemption, BusinessLocation)
 
 
 class AuthenticatedView(APIView):
@@ -108,7 +109,20 @@ class StrictSerializer(serializers.ModelSerializer):
         return super().to_internal_value(data)
 
 
-class RewardSerializer(StrictSerializer):
+class OfferConditionSerializer(StrictSerializer):
+    minimum_tier = serializers.ChoiceField(choices=('Miembro','Frecuente','Distinguido','VIP'), required=False)
+    minimum_stamps = serializers.IntegerField(min_value=0, max_value=1000, required=False)
+    location_scope = serializers.ListField(child=serializers.UUIDField(), max_length=100, required=False)
+
+    def validate_location_scope(self, value):
+        business = self.context.get('business') or (self.instance.business if self.instance else None)
+        ids = set(value)
+        if len(ids) != len(value) or (ids and (business is None or BusinessLocation.objects.filter(business=business,active=True,pk__in=ids).count() != len(ids))):
+            raise serializers.ValidationError('Selecciona sedes activas del mismo comercio, sin duplicados.')
+        return sorted(str(i) for i in ids)
+
+
+class RewardSerializer(OfferConditionSerializer):
     type = serializers.ChoiceField(choices=['discount', 'points', 'credit', 'product'])
     audience_segment = serializers.ChoiceField(choices=['inactive', 'at_risk', 'active', 'vip'], required=False)
     points_required = serializers.IntegerField(min_value=0, allow_null=True, required=False)
@@ -124,8 +138,8 @@ class RewardSerializer(StrictSerializer):
         model = Reward
         fields = ['id', 'name', 'type', 'claim_action', 'description', 'points_required',
                   'credit_amount_cents', 'redemption_limit', 'redemptions_count', 'remaining_quota',
-                  'audience_segment', 'starts_at', 'ends_at', 'active']
-        read_only_fields = ['id', 'redemptions_count', 'remaining_quota', 'claim_action']
+                  'audience_segment', 'starts_at', 'ends_at', 'active', 'offer_version', 'minimum_tier', 'minimum_stamps', 'location_scope']
+        read_only_fields = ['id', 'redemptions_count', 'remaining_quota', 'claim_action', 'offer_version']
 
     def get_redemptions_count(self, obj):
         return RewardRedemption.objects.filter(reward=obj).count()
@@ -180,7 +194,7 @@ class MissionSerializer(StrictSerializer):
         return attrs
 
 
-class CampaignSerializer(StrictSerializer):
+class CampaignSerializer(OfferConditionSerializer):
     type = serializers.ChoiceField(choices=['discount_redeem', 'points_boost'])
     audience_segment = serializers.ChoiceField(choices=['inactive', 'at_risk', 'active', 'vip'], required=False)
     duration_type = serializers.ChoiceField(choices=['indefinite', 'one_hour', 'custom'], required=False)
@@ -196,8 +210,8 @@ class CampaignSerializer(StrictSerializer):
         model = Campaign
         fields = ['id', 'name', 'type', 'claim_action', 'description', 'discount_percent',
                   'redemption_limit', 'redemptions_count', 'remaining_quota', 'reward_points',
-                  'audience_segment', 'duration_type', 'starts_at', 'ends_at', 'status', 'active']
-        read_only_fields = ['id', 'redemptions_count', 'remaining_quota', 'claim_action']
+                  'audience_segment', 'duration_type', 'starts_at', 'ends_at', 'status', 'active', 'offer_version', 'minimum_tier', 'minimum_stamps', 'location_scope']
+        read_only_fields = ['id', 'redemptions_count', 'remaining_quota', 'claim_action', 'offer_version']
 
     def get_redemptions_count(self, obj):
         return CampaignRedemption.objects.filter(campaign=obj).count()
@@ -273,7 +287,7 @@ class OffersView(AuthenticatedView):
         if collection == 'missions' and not settings.LOYLOOP_V1_MISSIONS_ENABLED:
             raise PermissionDenied('Las misiones configurables solo estan habilitadas en V1.')
         _enforce_mvp_offer_payload(collection, request.data)
-        value = serializer(data=request.data)
+        value = serializer(data=request.data, context={'business': business})
         value.is_valid(raise_exception=True)
         idem_key = (request.headers.get('Idempotency-Key') or '').strip() or None
         if idem_key and len(idem_key) > 128:
@@ -287,10 +301,13 @@ class OffersView(AuthenticatedView):
                     if existing.idempotency_fingerprint != fp:
                         raise Conflict('La clave de idempotencia ya fue utilizada con otros datos.')
                     return Response(serializer(existing).data, status=200)
+                entitlement(business, collection, count=model.objects.filter(business=business).count())
                 item = value.save(business=business, idempotency_key=idem_key, idempotency_fingerprint=fp)
                 transaction.on_commit(lambda: record_event(event='business_action', outcome='success', actor_id=request.user.id, tenant_id=business.id))
             return Response(serializer(item).data, status=201)
         with transaction.atomic():
+            Business.objects.select_for_update().get(pk=business.pk)
+            entitlement(business, collection, count=model.objects.filter(business=business).count())
             extra = {'mission_scope': 'v1_custom'} if collection == 'missions' else {}
             item = value.save(business=business, **extra)
             transaction.on_commit(lambda: record_event(event='business_action', outcome='success', actor_id=request.user.id, tenant_id=business.id))
@@ -304,11 +321,13 @@ class OffersView(AuthenticatedView):
             raise PermissionDenied('Las misiones configurables solo estan habilitadas en V1.')
         _enforce_mvp_offer_payload(collection, request.data)
         with transaction.atomic():
+            Business.objects.select_for_update().get(pk=business.pk)
+            entitlement(business, collection)
             rows = model.objects.select_for_update().filter(business=business)
             if collection == 'missions':
                 rows = rows.filter(mission_scope='v1_custom')
             item = get_object_or_404(rows, pk=item_id)
-            value = serializer(item, data=request.data, partial=True)
+            value = serializer(item, data=request.data, partial=True, context={'business': business})
             value.is_valid(raise_exception=True)
             if 'redemption_limit' in value.validated_data and value.validated_data['redemption_limit'] is not None:
                 used = _redemptions_count_for(collection, item)
@@ -321,7 +340,8 @@ class OffersView(AuthenticatedView):
                 rule_changed = any(f in value.validated_data and value.validated_data[f] != getattr(item, f) for f in rule_fields)
                 item = value.save(rule_version=(item.rule_version + 1) if rule_changed else item.rule_version)
             else:
-                value.save()
+                changed = any(field not in {'active', 'status'} and getattr(item, field) != val for field, val in value.validated_data.items())
+                value.save(offer_version=item.offer_version + int(changed))
             transaction.on_commit(lambda: record_event(event='business_action', outcome='success', actor_id=request.user.id, tenant_id=business.id))
         return Response(serializer(item).data)
 
@@ -332,6 +352,8 @@ class OffersView(AuthenticatedView):
         if collection == 'missions' and not settings.LOYLOOP_V1_MISSIONS_ENABLED:
             raise PermissionDenied('Las misiones configurables solo estan habilitadas en V1.')
         with transaction.atomic():
+            Business.objects.select_for_update().get(pk=business.pk)
+            entitlement(business, collection)
             rows = model.objects.select_for_update().filter(business=business)
             if collection == 'missions':
                 rows = rows.filter(mission_scope='v1_custom')
@@ -371,7 +393,7 @@ class OfferEligibilityPreviewView(AuthenticatedView):
         if draft is not None:
             existing = get_object_or_404(model, business=business, pk=offer_id) if offer_id else None
             _enforce_mvp_offer_payload(collection, draft)
-            draft_serializer = serializer(existing, data=draft, partial=existing is not None)
+            draft_serializer = serializer(existing, data=draft, partial=existing is not None, context={'business': business})
             draft_serializer.is_valid(raise_exception=True)
             draft = draft_serializer.validated_data
 

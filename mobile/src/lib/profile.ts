@@ -14,6 +14,10 @@ export async function updateProfile(field: ProfileField, value: string) {
     );
     return;
   }
+  if (field === "name" || field === "phone") {
+    await businessApi("/v1/me/profile/", "PATCH", field === "name" ? { fullName: value } : { phone: value });
+    return;
+  }
   const map = {
     name: "full_name",
     phone: "phone",

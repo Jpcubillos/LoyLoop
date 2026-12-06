@@ -7,7 +7,7 @@ export async function createClaimRequest(input:{actionType:ClaimAction;businessS
   return backendRequest<{ok:boolean;code:string;manualCode?:string;expiresAt:string}>('/claim-requests/','POST',input,bearer,idempotencyKey ? {'Idempotency-Key':idempotencyKey} : undefined);
 }
 
-export async function previewClaimRequest(code:string) {
+export async function previewClaimRequest(code:string,locationId?:string) {
   const business=await backendBusiness();
   return backendRequest<{
     ok:boolean;
@@ -21,10 +21,10 @@ export async function previewClaimRequest(code:string) {
     expiresAt:string;
     status:string;
     canConfirm:boolean;
-  }>(`/businesses/${business.id}/claims/preview/`,'POST',{code});
+  }>(`/businesses/${business.id}/claims/preview/`,'POST',{code,...(locationId ? {locationId} : {})});
 }
 
-export async function validateClaimRequest(code:string) {
+export async function validateClaimRequest(code:string,locationId?:string) {
   const business=await backendBusiness();
-  return backendRequest<{ok:boolean;message:string;customerName?:string;actionType?:string}>(`/businesses/${business.id}/validate-claim/`,'POST',{code});
+  return backendRequest<{ok:boolean;message:string;customerName?:string;actionType?:string}>(`/businesses/${business.id}/validate-claim/`,'POST',{code,...(locationId ? {locationId} : {})});
 }

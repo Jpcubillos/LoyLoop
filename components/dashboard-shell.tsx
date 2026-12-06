@@ -28,7 +28,9 @@ const navGroups = [
     items: [
       { label: "Inicio", href: "/dashboard", icon: Home },
       { label: "Analíticas", href: "/dashboard/analiticas", icon: BarChart3 },
-      { label: "Clientes", href: "/dashboard/clientes", icon: Users }
+      { label: "Clientes", href: "/dashboard/clientes", icon: Users },
+      { label: "Mi plan", href: "/dashboard/plan", icon: Store },
+      { label: "Movimientos", href: "/dashboard/movimientos", icon: ClipboardList }
     ]
   },
   {

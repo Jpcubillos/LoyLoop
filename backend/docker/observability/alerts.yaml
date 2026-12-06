@@ -36,3 +36,18 @@ groups:
           severity: warning
         annotations:
           summary: HTTP p95 latency exceeds two seconds
+
+      - alert: LoyLoopSecurityDenials
+        expr: sum(increase(loyloop_http_requests_total{status=~"401|403|429"}[5m])) >= 20
+        for: 1m
+        labels:
+          severity: warning
+        annotations:
+          summary: Repeated authorization or authentication failures
+      - alert: LoyLoopAuditStorageFailure
+        expr: sum(increase(loyloop_audit_storage_failures_total[5m])) > 0
+        for: 0s
+        labels:
+          severity: critical
+        annotations:
+          summary: Durable audit storage failed

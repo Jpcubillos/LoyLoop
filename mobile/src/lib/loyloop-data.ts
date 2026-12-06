@@ -98,6 +98,7 @@ export type UserProfile = {
   level: string;
   nextLevel: string;
   nextXp: number;
+  atMaxLevel?: boolean;
   badges: string[];
   globalBenefits: string[];
   authenticated: boolean;
@@ -734,27 +735,25 @@ export async function getUserProfile(): Promise<UserProfile> {
   if (error) throw error;
   const user = session?.user;
   const meta = user?.user_metadata ?? {};
-  // Only server-managed metadata may award platform progress.
-  const global = user?.app_metadata?.loylevel ?? {};
+  if (!user) throw new Error("Inicia sesión para consultar tu perfil.");
+  const [profile, global] = await Promise.all([
+    businessApi<{fullName:string;phone:string|null;email:string}>("/v1/me/profile/"),
+    businessApi<{xp:number;level:string;nextLevel:string;nextXp:number;atMaxLevel:boolean}>("/v1/me/xp/"),
+  ]);
   return {
-    name: meta.full_name || user?.email?.split("@")[0] || "Explorador",
+    name: profile.fullName,
     email: user?.email || "",
-    phone: meta.phone || "",
+    phone: profile.phone || "",
     birthDate: meta.birth_date || "",
     avatar: meta.avatar_url || "",
     joinedAt: user?.created_at || "",
-    xp: typeof global.xp === "number" ? Math.max(0, global.xp) : 0,
-    level: typeof global.level === "string" ? global.level : "Bronce",
-    nextLevel:
-      typeof global.nextLevel === "string" ? global.nextLevel : "Plata",
-    nextXp:
-      typeof global.nextXp === "number" ? Math.max(1, global.nextXp) : 1000,
-    badges: Array.isArray(global.badges)
-      ? global.badges.filter((v: unknown) => typeof v === "string")
-      : [],
-    globalBenefits: Array.isArray(global.benefits)
-      ? global.benefits.filter((v: unknown) => typeof v === "string")
-      : [],
+    xp: global.xp,
+    level: global.level,
+    nextLevel: global.nextLevel,
+    nextXp: global.nextXp,
+    atMaxLevel: global.atMaxLevel,
+    badges: [],
+    globalBenefits: [],
     authenticated: !!user,
   };
 }

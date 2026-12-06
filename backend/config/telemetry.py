@@ -62,6 +62,12 @@ class TelemetryMiddleware:
                 'event':'http_span','trace_id':trace_id,'span_id':span_id,
                 'method':method,'route':route,'status':status,'duration_ms':round(elapsed*1000,3),
                 'actor_id':actor,'tenant_id':safe_uuid(tenant.get())},separators=(',',':')))
+            # Request-level durable audit captures validation failures and successes without code/body.
+            critical = method in {'POST','PUT','PATCH','DELETE'} and any(key in route for key in ('businesses/','claim-requests/','claims/','identity/','memberships/','auth/guard/','session/revoke/'))
+            if critical and actor:
+                from loyalty.audit_storage import persist_audit
+                persist_audit(event='critical_request',outcome='success' if status<400 else 'denied' if status<500 else 'failure',
+                    actor_id=actor,tenant_id=safe_uuid(tenant.get()),origin=f'{method} {route}',trace_id=trace_id)
             tenant.reset(reset)
             trace.reset(trace_reset)
 
@@ -92,7 +98,7 @@ def alerts(request):
             return HttpResponse(status=413)
         payload=json.loads(request.body)
         allowed={'LoyLoopReadinessDown','LoyLoopLivenessDown','LoyLoopMetricsDown',
-            'LoyLoopHighErrorRate','LoyLoopHighLatency','LoyLoopBackupStale'}
+            'LoyLoopHighErrorRate','LoyLoopHighLatency','LoyLoopBackupStale','LoyLoopSecurityDenials','LoyLoopAuditStorageFailure'}
         events=payload.get('alerts',[])
         if not isinstance(events,list) or len(events)>100:
             raise ValueError()

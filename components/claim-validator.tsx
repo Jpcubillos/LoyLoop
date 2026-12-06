@@ -30,6 +30,18 @@ export function ClaimValidator() {
   const [businessId, setBusinessId] = useState<string | null>(null);
   const [businessRole, setBusinessRole] = useState<string | null>(null);
   const scannerRef = useRef<any>(null);
+  const [claimLocations,setClaimLocations] = useState<{id:string;name:string;active:boolean}[]|null>(null);
+  const [claimLocation,setClaimLocation] = useState("");
+  useEffect(()=>{
+    if(!businessId) return;
+    const controller=new AbortController();
+    fetch(`/api/backend/v1/businesses/${businessId}/locations/`,{cache:"no-store",signal:controller.signal}).then(async response=>{
+      if(!response.ok) throw new Error("No pudimos consultar las sedes.");
+      const rows=(await response.json() as {id:string;name:string;active:boolean}[]).filter(x=>x.active);
+      if(!controller.signal.aborted){setClaimLocations(rows);setClaimLocation(rows.length===1?rows[0].id:"");}
+    }).catch(()=>{if(!controller.signal.aborted)setClaimLocations(null);});
+    return ()=>controller.abort();
+  },[businessId]);
 
   useEffect(() => {
     let active = true;
@@ -51,7 +63,7 @@ export function ClaimValidator() {
   // Paso 1: Inspeccionar / Previsualizar el código sin consumirlo
   async function inspectCode(targetCode = code) {
     const cleanCode = targetCode.trim();
-    if (!cleanCode) return;
+    if (!cleanCode || !claimLocation) {setMessage("Selecciona una sede activa antes de validar.");return;}
 
     setLoading(true);
     setMessage("");
@@ -62,7 +74,7 @@ export function ClaimValidator() {
       const response = await fetch("/api/claim-requests/preview", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ code: cleanCode })
+        body: JSON.stringify({ code: cleanCode, locationId: claimLocation })
       });
 
       const result = await response.json().catch(() => ({
@@ -99,7 +111,7 @@ export function ClaimValidator() {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           code: preview.code,
-          businessSlug
+          businessSlug, locationId: claimLocation
         })
       });
 
@@ -191,6 +203,12 @@ export function ClaimValidator() {
         )}
       </div>
 
+      <label className="mt-3 grid gap-1 text-sm font-bold">Sede de validación
+        <select className="rounded-lg border border-line p-2" value={claimLocation} disabled={!!preview || confirming} onChange={e=>setClaimLocation(e.target.value)}>
+          <option value="">Selecciona una sede activa</option>{claimLocations?.map(l=><option key={l.id} value={l.id}>{l.name}</option>)}
+        </select>
+      </label>
+      {!claimLocations?.length && <p className="mt-2 text-xs text-muted">No hay sedes activas autorizadas disponibles para validar.</p>}
       {!preview && (
         <div className="mt-5 grid aspect-square place-items-center rounded-lg border-2 border-dashed border-brand-200 bg-brand-50 p-4">
           {scanning ? (
@@ -288,7 +306,7 @@ export function ClaimValidator() {
               <Camera className="h-4 w-4" />
               {scanning ? "Cerrar cámara" : "Escanear canje"}
             </button>
-            <button className="btn-primary" onClick={() => inspectCode()} disabled={loading || !code.trim()}>
+            <button className="btn-primary" onClick={() => inspectCode()} disabled={loading || !code.trim() || !claimLocation}>
               {loading ? <Loader2 className="h-4 w-4 animate-spin" /> : <CheckCircle2 className="h-4 w-4" />}
               Inspeccionar
             </button>
@@ -399,7 +417,7 @@ function OperatorActivityQuickPanel({
         const idRes = await fetch(`/api/backend/v1/businesses/${businessId}/identify/`, {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ code }),
+          body: JSON.stringify({ code, locationId }),
         });
         const idData = await idRes.json().catch(() => null);
         if (!idRes.ok || !idData?.membershipId) {

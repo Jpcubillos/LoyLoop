@@ -5,7 +5,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 from pathlib import Path
 
-ALERTS={'LoyLoopReadinessDown','LoyLoopLivenessDown','LoyLoopMetricsDown','LoyLoopHighErrorRate','LoyLoopHighLatency','LoyLoopBackupStale'}
+ALERTS={'LoyLoopReadinessDown','LoyLoopLivenessDown','LoyLoopMetricsDown','LoyLoopHighErrorRate','LoyLoopHighLatency','LoyLoopBackupStale','LoyLoopSecurityDenials','LoyLoopAuditStorageFailure'}
 
 
 def normalize(payload):

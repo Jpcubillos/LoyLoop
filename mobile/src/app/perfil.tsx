@@ -77,14 +77,14 @@ export default function PerfilScreen() {
             </Txt>
           </View>
           <View style={{ gap: 8 }}>
-            <Progress value={profile.xp / profile.nextXp} gold />
+            <Progress value={profile.atMaxLevel ? 1 : Math.min(1, profile.xp / Math.max(1, profile.nextXp))} gold />
             <View style={[ui.row, { justifyContent: "space-between" }]}>
               <Txt color="#fff" size={10}>
                 {profile.xp.toLocaleString("es-CO")} /{" "}
                 {profile.nextXp.toLocaleString("es-CO")} XP
               </Txt>
               <Txt color="#fff" size={10}>
-                {profile.nextXp - profile.xp} XP para {profile.nextLevel}
+                {profile.atMaxLevel ? "Nivel máximo alcanzado" : `${Math.max(0, profile.nextXp - profile.xp)} XP para ${profile.nextLevel}`}
               </Txt>
             </View>
           </View>
