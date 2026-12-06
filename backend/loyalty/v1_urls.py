@@ -5,7 +5,7 @@ from .v1_api import (MyProfileView, BusinessCatalogView, BusinessLocationsView,
     MerchantMembershipsView, MyPointsView, MyMissionsView, MerchantPointsView,
     MyStampCardsView, MerchantStampCardsView, IdentityIssueView,
     IdentityVerifyView, PlanCatalogView, BusinessPlanView, PlatformOverviewView,
-    BusinessAwardRulesView, ReverseActivityView)
+    BusinessAwardRulesView, ReverseActivityView, BusinessTierRulesView)
 from .api import SessionView, CustomerIdentityView, OffersView, OfferEligibilityPreviewView
 from .customer_api import MembershipView, V1ClaimsView, ValidateClaimView, PreviewClaimView
 from .admin_api import PublicLeadView, LeadsView, SegmentationView, StaffView
@@ -34,6 +34,7 @@ urlpatterns=[
     path('businesses/<uuid:business_id>/logo/',BusinessLogoUploadView.as_view()),
     path('businesses/<uuid:business_id>/logo/upload/',BusinessLogoWriteView.as_view()),
     path('businesses/<uuid:business_id>/award-rules/',BusinessAwardRulesView.as_view()),
+    path('businesses/<uuid:business_id>/tier-rules/',BusinessTierRulesView.as_view()),
     path('businesses/<uuid:business_id>/activities/<uuid:receipt_id>/reverse/',ReverseActivityView.as_view()),
     path('businesses/<uuid:business_id>/memberships/',MerchantMembershipsView.as_view()),
     path('businesses/<uuid:business_id>/activities/',MerchantPointsView.as_view()),

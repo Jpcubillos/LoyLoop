@@ -119,6 +119,45 @@ def main():
     assert client.post(f'/api/v1/businesses/{business.id}/identify/',{},format='json').status_code == 403
     assert client.post(f'/api/v1/businesses/{business.id}/validate-claim/',{},format='json').status_code == 403
 
+    # LL-17/LL-125: real tenant-scoped list, progress at boundaries and minimal export fields.
+    list_url = f'/api/v1/businesses/{business.id}/memberships/'
+    for who in ('customer','cashier','other'):
+        client.force_authenticate(actors[who])
+        assert client.get(list_url+'?page=1').status_code == 403
+    client.force_authenticate(actors['owner'])
+    listing = client.get(list_url+'?q=Customer&tier=Frecuente&page=1')
+    assert listing.status_code == 200, listing.data
+    assert listing.data['page'] == 1 and listing.data['hasNext'] is False
+    assert len(listing.data['items']) == 1
+    entry = listing.data['items'][0]
+    assert entry['id'] == str(membership.id) and entry['pointsAccumulated'] == 180
+    assert entry['tier'] == 'Frecuente' and entry['stamps'] == 0
+    assert 'email' not in entry and 'phone' not in entry
+    assert client.get(list_url+'?q=unknown&page=1').data['items'] == []
+    assert client.get(list_url+'?page=0').status_code == 400
+    assert client.get(list_url+'?page=1&page=2').status_code == 400
+    # Update another tenant's policy; never change this fixture's points or tier rules.
+    other_policy = f'/api/v1/businesses/{other.id}/tier-rules/'
+    assert client.put(other_policy,{'expectedVersion':1,'thresholds':[50,150,300]},format='json').status_code == 403
+    client.force_authenticate(actors['other'])
+    assert client.get(other_policy).data['version'] == 1
+    assert client.put(other_policy,{'expectedVersion':1,'thresholds':[50,50,300]},format='json').status_code == 400
+    updated = client.put(other_policy,{'expectedVersion':1,'thresholds':[50,150,300]},format='json')
+    assert updated.status_code == 200 and updated.data['version'] == 2, updated.data
+    assert client.put(other_policy,{'expectedVersion':1,'thresholds':[100,250,500]},format='json').status_code == 409
+    assert len(client.get(other_policy).data['history']) == 2
+    client.force_authenticate(actors['owner'])
+    assert client.get(f'/api/v1/businesses/{business.id}/tier-rules/').data['thresholds'] == [100,250,500]
+    # LL-119: duplicate join returns the existing membership, without another join event.
+    client.force_authenticate(actors['customer'])
+    before_join = LoyaltyEvent.objects.filter(business=business,customer=customer,event_type='join').count()
+    join_url=f'/api/v1/memberships/{business.id}/'
+    assert client.post(join_url,{},format='json').status_code == 200
+    assert client.post(join_url,{},format='json').data['id'] == str(membership.id)
+    assert LoyaltyEvent.objects.filter(business=business,customer=customer,event_type='join').count() == before_join
+    # LL-21: non-member cannot issue identity for an unrelated merchant.
+    assert client.post('/api/v1/identity/issue/',{'businessId':str(other.id)},format='json').status_code == 404
+
     biz_url = f'/api/v1/businesses/{business.id}/'
     assert client.get(biz_url).status_code == 200
     public_business = client.get(biz_url).data

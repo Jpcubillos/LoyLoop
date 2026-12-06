@@ -11,3 +11,5 @@ test("Expo Router query parsing still decodes Unicode after the dependency updat
   const { parse } = require("query-string");
   assert.equal(parse("query=caf%C3%A9").query, "caf\u00e9");
 });
+
+require("./mvp-membership.test.cjs");

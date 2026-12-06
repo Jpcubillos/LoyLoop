@@ -13,14 +13,9 @@ TEMPLATE_BY_ACTIVITY = {
 }
 
 
-def compute_member_tier_for_missions(points):
-    if points >= 500:
-        return 'VIP'
-    if points >= 250:
-        return 'Distinguido'
-    if points >= 100:
-        return 'Frecuente'
-    return 'Miembro'
+def compute_member_tier_for_missions(points, business=None):
+    from .tier_policy import member_progress
+    return member_progress(points, business)['tier']
 
 
 def _frozen_snapshot(mission):
@@ -161,7 +156,7 @@ def apply_activity_to_basic_missions(receipt):
                         membership.points_balance = F('points_balance') + frozen_reward_points
                         membership.save(update_fields=['points_balance'])
                         membership.refresh_from_db(fields=['points_balance'])
-                        membership.tier = compute_member_tier_for_missions(membership.points_balance)
+                        membership.tier = compute_member_tier_for_missions(membership.points_balance, membership.business)
                         membership.save(update_fields=['tier'])
                         LoyaltyEvent.objects.create(
                             business_id=receipt.business_id,

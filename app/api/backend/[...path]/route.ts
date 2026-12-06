@@ -24,4 +24,4 @@ async function proxy(request:Request,context:{params:Promise<{path:string[]}>}) 
     return NextResponse.json({ok:false,message:'No pudimos completar la accion.'},{status:error instanceof BackendError ? error.status : 400});
   }
 }
-export { proxy as GET, proxy as POST, proxy as PATCH, proxy as DELETE };
+export { proxy as GET, proxy as POST, proxy as PATCH, proxy as PUT, proxy as DELETE };

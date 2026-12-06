@@ -13,8 +13,8 @@ const tabs = [
     activeIcon: "storefront",
   },
   {
-    label: "Escanear QR de un comercio",
-    href: "/escanear",
+    label: "Acciones de código QR",
+    href: "/qr",
     icon: "qr-code-outline",
     activeIcon: "qr-code",
   },
@@ -59,7 +59,7 @@ export function BottomTabs() {
             accessibilityLabel={tab.label}
             accessibilityState={{ selected: !qr && active }}
             onPress={() =>
-              qr ? router.push("/escanear") : router.replace(tab.href)
+              qr ? router.push("/qr") : active ? undefined : router.navigate(tab.href)
             }
             style={({ pressed }) => ({
               flex: qr ? undefined : 1,

@@ -48,7 +48,7 @@ export function MembershipProgressCard({
         </View>
         <View style={[ui.row, { justifyContent: "space-between" }]}>
           <Txt size={12} color={c.muted}>
-            {business.points} pts de fidelidad
+            {business.points} puntos acumulados para nivel
           </Txt>
           <Icon name={expanded ? "chevron-up" : "chevron-down"} size={18} />
         </View>
@@ -64,7 +64,7 @@ export function MembershipProgressCard({
           {business.pointsToVip === null
             ? "Tus puntos de fidelidad se acumulan y no se gastan."
             : business.pointsToVip
-              ? `Te faltan ${business.pointsToVip} pts para ${nextCommerceTier(business.points)}.`
+              ? `Te faltan ${business.pointsToVip} pts para ${business.nextTier ?? nextCommerceTier(business.points)}.`
               : "¡Disfruta todos los beneficios de tu nivel VIP!"}
         </Txt>
       </Pressable>

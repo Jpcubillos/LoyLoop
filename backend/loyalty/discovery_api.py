@@ -8,8 +8,10 @@ from rest_framework.permissions import AllowAny
 from rest_framework.response import Response
 from config.authentication import SupabaseAuthentication
 from .api import ensure_customer
+from .access import account_for
 from .cutover import require_domain
 from .domain_services import segment
+from .tier_policy import member_progress
 from .location_validators import build_maps_url
 from .mission_services import mission_window
 from .models import (Business, BusinessMembership, LoyaltyEvent, Reward,
@@ -55,7 +57,11 @@ class DiscoveryView(APIView):
     def get(self, request, slug=None):
         require_domain()
         # No customer_id/tenant supplied by clients is ever used to select progress.
-        customer = ensure_customer(request.user) if request.user and request.user.is_authenticated else None
+        customer = None
+        if request.user and request.user.is_authenticated:
+            account = account_for(request.user)
+            if not account or account.account_type == 'customer':
+                customer = ensure_customer(request.user)
         now = timezone.now()
 
         inactive_biz_ids = BusinessPlanAssignment.objects.filter(
@@ -68,7 +74,7 @@ class DiscoveryView(APIView):
             user_segment = segment(business, customer) if (customer and member) else None
             member_points = member.points_balance if member else 0
 
-            stamps = StampCard.objects.filter(customer=customer, business=business, active=True, reward_name='Cafe gratis con 10 sellos').first() if customer else None
+            stamps = StampCard.objects.filter(customer=customer, business=business, active=True, reward_name='Cafe gratis con 10 sellos').first() if member else None
             stamps_data = None
             if stamps:
                 stamps_eligible = stamps.current_stamps >= stamps.required_stamps
@@ -89,7 +95,7 @@ class DiscoveryView(APIView):
                     'id': str(member.id),
                     'points_balance': member.points_balance,
                     'credit_balance_cents': member.credit_balance_cents,
-                    'tier': member.tier,
+                    **member_progress(member.points_balance, business),
                     'joined_at': member.joined_at.isoformat() if member.joined_at else None,
                 }
 
@@ -286,7 +292,7 @@ class DiscoveryView(APIView):
                 'is_member': bool(member),
                 'customer_segment': user_segment,
                 'points_balance': member.points_balance if member else 0,
-                'tier': member.tier if member else 'Miembro',
+                **(member_progress(member.points_balance,business) if member else {'tier':'Miembro','pointsToNextTier':None,'nextTier':None}),
                 'vip_purchase_threshold': business.vip_purchase_threshold,
                 'at_risk_days': business.at_risk_days,
                 'inactive_days': business.inactive_days,
@@ -374,7 +380,7 @@ class DiscoveryView(APIView):
                 'is_available': True,
                 'is_member': bool(m),
                 'points_balance': m.points_balance if m else 0,
-                'tier': m.tier if m else 'Miembro',
+                **(member_progress(m.points_balance,b) if m else {'tier':'Miembro','pointsToNextTier':None,'nextTier':None}),
                 'vip_purchase_threshold': b.vip_purchase_threshold,
                 'at_risk_days': b.at_risk_days,
                 'inactive_days': b.inactive_days,
@@ -550,7 +556,7 @@ class DiscoveryView(APIView):
                 'hasNext': offset + page_size < total,
                 'hasPrev': page > 1,
             },
-            'memberships': list(BusinessMembership.objects.filter(customer=customer).values('business_id', 'points_balance', 'tier')) if customer else [],
+            'memberships': [{'business_id': m.business_id, 'points_balance': m.points_balance, **member_progress(m.points_balance,m.business)} for m in BusinessMembership.objects.filter(customer=customer, business_id__in=biz_map).select_related('business')] if customer else [],
             'activity': list(LoyaltyEvent.objects.filter(
                 customer=customer,
                 event_type__in=['purchase', 'stamp', 'reward_redeem', 'mission_progress', 'minipay_payment']

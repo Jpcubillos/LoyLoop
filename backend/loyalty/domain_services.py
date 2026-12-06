@@ -24,7 +24,7 @@ from config.telemetry import tenant
 from .models import (ActivityReceipt, Business, BusinessLocation, BusinessMembership, Campaign,
                      CampaignRedemption, ClaimRequest, CustomerProfile,
                      IdentityChallenge, LoyaltyEvent, Reward, StampCard,
-                     StampCompletion, RewardRedemption, BusinessAwardRule)
+                     StampCompletion, RewardRedemption, BusinessAwardRule, BusinessPlanAssignment)
 
 
 class Conflict(APIException):
@@ -272,14 +272,31 @@ def _reference(value):
     return value
 
 
-def compute_member_tier(points):
-    if points >= 500:
-        return 'VIP'
-    if points >= 250:
-        return 'Distinguido'
-    if points >= 100:
-        return 'Frecuente'
-    return 'Miembro'
+def compute_member_tier(points, business=None):
+    from .tier_policy import member_progress
+    return member_progress(points, business)['tier']
+
+
+@transaction.atomic
+def set_local_tier_rule(*, business, actor_id, expected_version, thresholds):
+    from .tier_policy import validate_thresholds, current_policy
+    try:
+        thresholds = list(validate_thresholds(thresholds))
+    except ValueError as exc:
+        invalid(str(exc))
+    locked = Business.objects.select_for_update().get(pk=business.pk)
+    policy = current_policy(locked)
+    if expected_version != policy['version']:
+        raise Conflict('La regla de niveles cambió. Vuelve a cargarla.')
+    if thresholds == policy['thresholds']:
+        return policy
+    updated = {'version': policy['version']+1, 'thresholds': thresholds,
+               'effectiveFrom': timezone.now().isoformat()}
+    locked.local_tier_rules = [*(locked.local_tier_rules or [policy]), updated]
+    locked.save(update_fields=['local_tier_rules'])
+    # Current levels are derived from the rule on reads. No historical events or claims are rewritten.
+    audit_success(actor_id, locked.id)
+    return updated
 
 
 def get_active_award_rule(business):
@@ -404,7 +421,7 @@ def record_confirmed_activity(*, business, membership_id, actor_id, reference,
         member.points_balance = F('points_balance') + points
         member.save(update_fields=['points_balance'])
         member.refresh_from_db()
-        member.tier = compute_member_tier(member.points_balance)
+        member.tier = compute_member_tier(member.points_balance, Business.objects.get(pk=business.pk))
         member.save(update_fields=['tier'])
     if card:
         card.current_stamps = F('current_stamps') + stamps
@@ -465,7 +482,7 @@ def reverse_confirmed_activity(*, business, receipt_id, actor_id, reason=''):
         )
         member.save(update_fields=['points_balance'])
         member.refresh_from_db()
-        member.tier = compute_member_tier(member.points_balance)
+        member.tier = compute_member_tier(member.points_balance, Business.objects.get(pk=business.pk))
         member.save(update_fields=['tier'])
     if receipt.stamps_awarded and receipt.card_id:
         card = StampCard.objects.select_for_update().filter(pk=receipt.card_id, business=business).first()
@@ -496,6 +513,8 @@ def reverse_confirmed_activity(*, business, receipt_id, actor_id, reason=''):
 
 @transaction.atomic
 def issue_identification(*, business, customer):
+    if not business.is_published or BusinessPlanAssignment.objects.filter(business=business,status__in=['suspended','cancelled','inactive']).exists():
+        raise PermissionDenied('Este comercio no está disponible.')
     membership = get_object_or_404(BusinessMembership, business=business, customer=customer)
     token = secrets.token_urlsafe(32)
     manual = ''.join(str(secrets.randbelow(10)) for _ in range(16))
@@ -512,7 +531,10 @@ def issue_identification(*, business, customer):
 def consume_identification(*, business, operator_id, submitted_code):
     if not isinstance(submitted_code, str) or not 10 <= len(submitted_code) <= 128:
         invalid('Codigo de identificacion no valido.')
-    digest = _digest(submitted_code.strip())
+    submitted_code = submitted_code.strip()
+    if re.fullmatch(r'[0-9 ]+', submitted_code):
+        submitted_code = submitted_code.replace(' ', '')
+    digest = _digest(submitted_code)
     challenge = IdentityChallenge.objects.select_for_update().filter(
         business=business, token_hash=digest).first()
     if challenge is None:
@@ -528,7 +550,7 @@ def consume_identification(*, business, operator_id, submitted_code):
     audit_success(operator_id, business.id)
     customer = member.customer
     return {'membershipId': str(member.id), 'customerName': customer.full_name,
-            'tier': member.tier, 'pointsAccumulated': member.points_balance}
+            'tier': compute_member_tier(member.points_balance, business), 'pointsAccumulated': member.points_balance}
 
 
 def _claim_manual_code(claim_id):
@@ -669,7 +691,7 @@ def confirm_claim(*, business, code, actor_id):
         membership.points_balance = F('points_balance') + points
         membership.save(update_fields=['points_balance'])
         membership.refresh_from_db(fields=['points_balance'])
-        membership.tier = compute_member_tier(membership.points_balance)
+        membership.tier = compute_member_tier(membership.points_balance, Business.objects.get(pk=business.pk))
         membership.save(update_fields=['tier'])
     LoyaltyEvent.objects.create(business=business, customer=claim.customer, event_type=event,
                                 points_delta=points, metadata={**metadata, 'claim_id': str(claim.id)})
