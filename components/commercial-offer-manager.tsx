@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { Calendar, CheckCircle2, Eye, Gift, Megaphone, PauseCircle, Pencil, PlayCircle, Plus, Save, Sparkles, X } from "lucide-react";
 import { backendClient } from "@/lib/backend/client";
 import type { DashboardCampaign, DashboardReward } from "@/lib/data/dashboard";
@@ -46,6 +46,12 @@ export function CommercialOfferManager(props: Props) {
   const [startsAt, setStartsAt] = useState("");
   const [endsAt, setEndsAt] = useState("");
   const [redemptionLimit, setRedemptionLimit] = useState("");
+  const [minimumTier, setMinimumTier] = useState("Miembro");
+  const [minimumStamps, setMinimumStamps] = useState("0");
+  const [locationScope, setLocationScope] = useState<string[]>([]);
+  const [locations, setLocations] = useState<{id:string;name:string;active:boolean}[]|null>(null);
+  useEffect(()=>{let live=true;backendClient<{id:string;name:string;active:boolean}[]>(`/v1/businesses/${props.businessId}/locations/`).then(rows=>{if(live)setLocations(rows)}).catch(()=>{});return()=>{live=false}},[props.businessId]);
+  const [simStamps,setSimStamps] = useState("0");
   // Reward-specific
   const [pointsRequired, setPointsRequired] = useState("");
   // Campaign-specific
@@ -80,6 +86,7 @@ export function CommercialOfferManager(props: Props) {
     setEndsAt("");
     setRedemptionLimit("");
     setPointsRequired("");
+    setMinimumTier("Miembro");setMinimumStamps("0");setLocationScope([]);
     setDiscountPercent("15");
     setRewardPoints("20");
     setDurationType("indefinite");
@@ -93,6 +100,7 @@ export function CommercialOfferManager(props: Props) {
     setPreview(null);
     setName(item.name);
     setDescription(item.description || "");
+    setMinimumTier(item.minimumTier??"Miembro");setMinimumStamps(String(item.minimumStamps??0));setLocationScope(item.locationScope??[]);
     setRedemptionLimit(item.redemptionLimit != null ? String(item.redemptionLimit) : "");
     setStartsAt(item.startsAtInput || "");
     setEndsAt(item.endsAtInput || "");
@@ -116,6 +124,9 @@ export function CommercialOfferManager(props: Props) {
     if (parsedLimit !== null && (!Number.isInteger(parsedLimit) || parsedLimit < 1)) {
       throw new Error("El cupo máximo debe ser un entero mayor o igual a 1.");
     }
+    const stamps=Number(minimumStamps);
+    if(!Number.isInteger(stamps)||stamps<0||stamps>1000)throw new Error("Los sellos requeridos deben ser enteros entre 0 y 1000.");
+    const conditions={minimum_tier:minimumTier,minimum_stamps:stamps,location_scope:locationScope};
     const isoStart = toIsoOrNull(startsAt);
     const isoEnd = toIsoOrNull(endsAt);
     if (isoStart && isoEnd && new Date(isoEnd).getTime() <= new Date(isoStart).getTime()) {
@@ -136,6 +147,7 @@ export function CommercialOfferManager(props: Props) {
         starts_at: isoStart,
         ends_at: isoEnd,
         audience_segment: "active",
+        ...conditions,
         ...(editingId ? {} : { active: activeState }),
       };
     }
@@ -162,6 +174,7 @@ export function CommercialOfferManager(props: Props) {
       ends_at: isoEnd,
       status: isScheduled ? "scheduled" : "active",
       audience_segment: "active",
+      ...conditions,
       ...(editingId ? {} : { active: activeState }),
     };
   }
@@ -178,6 +191,7 @@ export function CommercialOfferManager(props: Props) {
           type: r.type === "product" ? "Producto gratis" : r.type === "discount" ? "Descuento" : r.type,
           typeValue: r.type,
           claimAction: r.claim_action ?? null,
+          minimumTier:r.minimum_tier,minimumStamps:r.minimum_stamps,locationScope:r.location_scope,offerVersion:r.offer_version,
           description: r.description ?? "",
           requirement: r.points_required ? `${r.points_required} puntos acumulados (no se gastan)` : "Disponible para miembros",
           audience: "Activo",
@@ -202,6 +216,7 @@ export function CommercialOfferManager(props: Props) {
           type: c.type === "points_boost" ? "Puntos" : "Descuento",
           typeValue: c.type,
           claimAction: c.claim_action ?? c.type,
+          minimumTier:c.minimum_tier,minimumStamps:c.minimum_stamps,locationScope:c.location_scope,offerVersion:c.offer_version,
           description: c.description ?? "",
           audience: "Activo",
           audienceSegment: c.audience_segment ?? "active",
@@ -260,7 +275,7 @@ export function CommercialOfferManager(props: Props) {
         draft,
         ...(membershipId
           ? { membershipId }
-          : { simulatedPoints: Number.isInteger(pts) && pts >= 0 ? pts : 0 }),
+          : { simulatedPoints: Number.isInteger(pts) && pts >= 0 ? pts : 0, simulatedStamps:Math.max(0,Number(simStamps)||0) }),
       });
       setPreview(res);
     } catch (err) {
@@ -360,6 +375,9 @@ export function CommercialOfferManager(props: Props) {
               </select>
             </label>
 
+            <label className="grid gap-1 text-sm font-bold">Nivel local mínimo<select className="rounded-lg border border-line bg-slate-50 p-2" value={minimumTier} onChange={e=>setMinimumTier(e.target.value)}>{["Miembro","Frecuente","Distinguido","VIP"].map(t=><option key={t}>{t}</option>)}</select></label>
+            <label className="grid gap-1 text-sm font-bold">Sellos acumulados requeridos (no se consumen)<input className="rounded-lg border border-line bg-slate-50 p-2" value={minimumStamps} onChange={e=>setMinimumStamps(e.target.value)} type="number" min="0" max="1000" required /></label>
+            <fieldset className="grid gap-1 text-sm font-bold"><legend>Sedes participantes (ninguna = todas)</legend>{locations===null?<p className="text-xs text-muted">Sedes no disponibles. No se cambiarán las selecciones existentes.</p>:locations.filter(l=>l.active||locationScope.includes(l.id)).map(l=><label key={l.id} className="flex gap-2 font-normal"><input type="checkbox" checked={locationScope.includes(l.id)} onChange={e=>setLocationScope(old=>e.target.checked?[...old,l.id]:old.filter(id=>id!==l.id))}/>{l.name}{!l.active?" (pausada)":""}</label>)}</fieldset>
             {isReward ? (
               <label className="grid gap-1 text-sm font-bold">
                 Puntos acumulados requeridos (no se gastan)
@@ -474,6 +492,7 @@ export function CommercialOfferManager(props: Props) {
                   className="w-28 rounded-lg border border-line bg-white px-2.5 py-1.5 text-xs"
                   placeholder="Pts cliente"
                 />
+                <input disabled={Boolean(membershipId)} value={simStamps} onChange={e=>setSimStamps(e.target.value)} type="number" min="0" step="1" aria-label="Sellos simulados" className="w-24 rounded-lg border border-line bg-white p-1.5 text-xs" placeholder="Sellos"/>
                 <button type="button" onClick={runPreview} className="btn-secondary flex-1 text-xs">
                   <Eye className="h-3.5 w-3.5" /> Probar elegibilidad
                 </button>

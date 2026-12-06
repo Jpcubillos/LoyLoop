@@ -8,7 +8,7 @@ export async function POST(request: Request) {
   }
   try {
     const body = await request.json();
-    const result = await previewClaimRequest(String(body.code ?? ''));
+    const result = await previewClaimRequest(String(body.code ?? ''), typeof body.locationId==='string'?body.locationId:undefined);
     return NextResponse.json(result, { headers: { 'Cache-Control': 'no-store' } });
   } catch (error) {
     return NextResponse.json(

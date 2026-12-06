@@ -5,6 +5,8 @@ const businessAccess: Record<BusinessRole, string[]> = {
   manager: [
     "/dashboard",
     "/dashboard/clientes",
+    "/dashboard/plan",
+    "/dashboard/movimientos",
     "/dashboard/recompensas",
     "/dashboard/misiones",
     "/dashboard/campanas",

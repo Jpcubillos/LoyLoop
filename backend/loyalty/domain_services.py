@@ -21,6 +21,9 @@ from rest_framework.exceptions import APIException, PermissionDenied
 
 from config.audit import record_event
 from config.telemetry import tenant
+from .xp_policy import activity_xp, VERSION as XP_VERSION
+from .plan_policy import entitlement
+from .offer_policy import conditions_met, condition_reasons, snapshot as offer_terms
 from .models import (ActivityReceipt, Business, BusinessLocation, BusinessMembership, Campaign,
                      CampaignRedemption, ClaimRequest, CustomerProfile,
                      IdentityChallenge, LoyaltyEvent, Reward, StampCard,
@@ -60,7 +63,7 @@ def segment(business, customer):
     return 'vip' if visits.count() >= business.vip_purchase_threshold else 'active'
 
 
-def eligible_campaign(business, customer, action, campaign_id, *, lock=True):
+def eligible_campaign(business, customer, action, campaign_id, *, lock=True, location=None, verify_location=False):
     try:
         campaign_id = UUID(str(campaign_id))
     except (ValueError, TypeError):
@@ -79,10 +82,12 @@ def eligible_campaign(business, customer, action, campaign_id, *, lock=True):
             or campaign.redemption_limit is not None and
                 CampaignRedemption.objects.filter(campaign=campaign).count() >= campaign.redemption_limit):
         invalid('Esta promocion no esta disponible para tu cuenta.')
+    if not conditions_met(campaign, business, BusinessMembership.objects.filter(business=business,customer=customer).first(), location=location, verify_location=verify_location):
+        invalid('No se cumplen las condiciones de nivel, sellos o sede de la promoción.')
     return campaign
 
 
-def eligible_reward(business, customer, reward_id, points, *, lock=True):
+def eligible_reward(business, customer, reward_id, points, *, lock=True, location=None, verify_location=False):
     try:
         reward_id = UUID(str(reward_id))
     except (ValueError, TypeError):
@@ -101,6 +106,8 @@ def eligible_reward(business, customer, reward_id, points, *, lock=True):
             or reward.redemption_limit is not None and
                 RewardRedemption.objects.filter(reward=reward).count() >= reward.redemption_limit):
         invalid('Este beneficio no esta disponible para tu cuenta.')
+    if not conditions_met(reward, business, BusinessMembership.objects.filter(business=business,customer=customer).first(), location=location, verify_location=verify_location):
+        invalid('No se cumplen las condiciones de nivel, sellos o sede de la recompensa.')
     return reward
 
 
@@ -176,6 +183,13 @@ def evaluate_offer_preview(*, business, kind, offer_id=None, draft=None, members
         if member and audience and audience != user_segment:
             reasons.append('Segmento de cliente no elegible.')
 
+        minimum_tier = draft.get('minimum_tier', persisted.minimum_tier if persisted else 'Miembro')
+        minimum_stamps = draft.get('minimum_stamps', persisted.minimum_stamps if persisted else 0)
+        reasons.extend(condition_reasons(business=business,points=points,stamps=stamps,minimum_tier=minimum_tier,minimum_stamps=minimum_stamps))
+        location_scope = draft.get('location_scope', persisted.location_scope if persisted else [])
+        if location_scope and not BusinessLocation.objects.filter(business=business,active=True,pk__in=location_scope).exists():
+            reasons.append('No hay sedes participantes activas.')
+
         return {
             'previewOnly': True,
             'kind': 'reward',
@@ -224,6 +238,13 @@ def evaluate_offer_preview(*, business, kind, offer_id=None, draft=None, members
         audience = draft.get('audience_segment', persisted.audience_segment if persisted else 'active')
         if member and audience != user_segment:
             reasons.append('Segmento de cliente no elegible.')
+
+        minimum_tier = draft.get('minimum_tier', persisted.minimum_tier if persisted else 'Miembro')
+        minimum_stamps = draft.get('minimum_stamps', persisted.minimum_stamps if persisted else 0)
+        reasons.extend(condition_reasons(business=business,points=points,stamps=stamps,minimum_tier=minimum_tier,minimum_stamps=minimum_stamps))
+        location_scope = draft.get('location_scope', persisted.location_scope if persisted else [])
+        if location_scope and not BusinessLocation.objects.filter(business=business,active=True,pk__in=location_scope).exists():
+            reasons.append('No hay sedes participantes activas.')
 
         return {
             'previewOnly': True,
@@ -393,6 +414,9 @@ def record_confirmed_activity(*, business, membership_id, actor_id, reference,
         if existing.fingerprint != fingerprint:
             raise Conflict('La referencia pertenece a una actividad diferente.')
         return existing, False
+    # Serialize plan changes and quota checks with the tenant row.
+    Business.objects.select_for_update().get(pk=business.pk)
+    entitlement(business, 'activities')
     if activity_type == 'purchase' and active_rule.min_purchase_cents and (purchase_cents or 0) < active_rule.min_purchase_cents:
         invalid('El importe de la compra no alcanza el minimo de la regla vigente.')
     location = None
@@ -438,6 +462,7 @@ def record_confirmed_activity(*, business, membership_id, actor_id, reference,
         event=event, reference=reference, fingerprint=fingerprint, actor_id=actor_id,
         activity_type=activity_type, status='confirmed',
         points_awarded=points, stamps_awarded=stamps, card=card, rule_version=rule_version,
+        xp_awarded=activity_xp(activity_type), xp_rule_version=XP_VERSION,
         location=location, location_snapshot=location_snapshot)
     from .mission_services import apply_activity_to_basic_missions
     apply_activity_to_basic_missions(receipt)
@@ -450,7 +475,7 @@ def activity_result(receipt):
             'activityType': receipt.activity_type,
             'status': receipt.status,
             'pointsAwarded': receipt.points_awarded, 'stampsAwarded': receipt.stamps_awarded,
-            'ruleVersion': receipt.rule_version,
+            'ruleVersion': receipt.rule_version, 'xpAwarded': receipt.xp_awarded, 'xpRuleVersion': receipt.xp_rule_version,
             'locationSnapshot': receipt.location_snapshot or None,
             'reversed': bool(receipt.reversed_at),
             'appliedAt': receipt.created_at.isoformat()}
@@ -476,21 +501,19 @@ def reverse_confirmed_activity(*, business, receipt_id, actor_id, reason=''):
             card_id=receipt.card_id, created_at__gte=receipt.created_at).exists():
         raise Conflict('Los sellos de esta actividad ya forman parte de una tarjeta canjeada.')
     if receipt.points_awarded:
-        member.points_balance = Case(
-            When(points_balance__gte=receipt.points_awarded, then=F('points_balance') - receipt.points_awarded),
-            default=0
-        )
+        if member.points_balance < receipt.points_awarded:
+            raise Conflict('El acumulado no permite conciliar el reverso. Revisa el historial.')
+        member.points_balance = F('points_balance') - receipt.points_awarded
         member.save(update_fields=['points_balance'])
         member.refresh_from_db()
         member.tier = compute_member_tier(member.points_balance, Business.objects.get(pk=business.pk))
         member.save(update_fields=['tier'])
     if receipt.stamps_awarded and receipt.card_id:
         card = StampCard.objects.select_for_update().filter(pk=receipt.card_id, business=business).first()
+        if not card or card.current_stamps < receipt.stamps_awarded:
+            raise Conflict('Los sellos no permiten conciliar el reverso. Revisa el historial.')
         if card:
-            card.current_stamps = Case(
-                When(current_stamps__gte=receipt.stamps_awarded, then=F('current_stamps') - receipt.stamps_awarded),
-                default=0
-            )
+            card.current_stamps = F('current_stamps') - receipt.stamps_awarded
             card.updated_at = timezone.now()
             card.save(update_fields=['current_stamps', 'updated_at'])
     receipt.status = 'reversed'
@@ -504,11 +527,11 @@ def reverse_confirmed_activity(*, business, receipt_id, actor_id, reason=''):
     LoyaltyEvent.objects.create(
         business=business, customer=member.customer, event_type='purchase',
         points_delta=-receipt.points_awarded,
-        metadata={'reversal': True, 'reversed_receipt_id': str(receipt.id), 'label': 'Reverso de actividad', 'reason': reason.strip()}
+        metadata={'reversal': True, 'reversed_receipt_id': str(receipt.id), 'label': 'Reverso de actividad', 'reason': reason.strip(), 'actor_id': str(actor_id), 'xp_delta': -receipt.xp_awarded, 'location': receipt.location_snapshot}
     )
     audit_success(actor_id, business.id)
     return {'ok': True, 'receiptId': str(receipt.id), 'status': receipt.status,
-            'reversedAt': receipt.reversed_at.isoformat(), 'missionReversals': mission_reversals}
+            'reversedAt': receipt.reversed_at.isoformat(), 'xpReversed': receipt.xp_awarded, 'missionReversals': mission_reversals}
 
 
 @transaction.atomic
@@ -597,6 +620,7 @@ def issue_claim(*, business, customer, action, payload, actor_id, idempotency_ke
         invalid('Accion no admitida.')
     if idempotency_key is not None:
         idempotency_key = _reference(idempotency_key)
+    business = Business.objects.select_for_update().get(pk=business.pk)
     membership = get_object_or_404(BusinessMembership.objects.select_for_update(),
                                    business=business, customer=customer)
     # A retry must remain safe even AFTER the first claim has been redeemed.
@@ -618,11 +642,19 @@ def issue_claim(*, business, customer, action, payload, actor_id, idempotency_ke
                 manual = None  # Claims issued before the derivation retain their QR code.
             return existing, False, manual
     safe_payload = _claim_payload(action, payload, business, customer, membership)
+    entitlement(business, 'claims')
+    offer_snapshot = {}
+    if 'rewardId' in safe_payload:
+        offer = Reward.objects.get(pk=safe_payload['rewardId'], business=business)
+        offer_snapshot = offer_terms(offer)
+    elif 'campaignId' in safe_payload:
+        offer = Campaign.objects.get(pk=safe_payload['campaignId'], business=business)
+        offer_snapshot = offer_terms(offer)
     fingerprint = _fingerprint({'action': action, 'payload': safe_payload})
     claim_id = uuid4()
     raw_manual = _claim_manual_code(claim_id)
     claim = ClaimRequest.objects.create(id=claim_id, business=business, customer=customer,
-        action_type=action, payload=safe_payload,
+        action_type=action, payload=safe_payload, offer_snapshot=offer_snapshot,
         code=secrets.token_hex(12).upper(), manual_code_hash=_digest(raw_manual),
         idempotency_key=idempotency_key, request_fingerprint=fingerprint,
         expires_at=timezone.now()+timedelta(minutes=5))
@@ -639,7 +671,8 @@ def claim_result(claim, manual_code=None):
 
 
 @transaction.atomic
-def confirm_claim(*, business, code, actor_id):
+def confirm_claim(*, business, code, actor_id, location=None):
+    business = Business.objects.select_for_update().get(pk=business.pk)
     claim = _claim_by_code(business, code, lock=True)
     if claim.status != 'pending':
         raise Conflict('Este QR ya fue procesado.')
@@ -650,6 +683,7 @@ def confirm_claim(*, business, code, actor_id):
         return {'ok': False, 'message': 'El QR ha expirado.', 'httpStatus': 409}
     membership = get_object_or_404(BusinessMembership.objects.select_for_update(),
                                    business=business, customer_id=claim.customer_id)
+    entitlement(business, 'claims')
     points = 0
     metadata = {}
     if claim.action_type in {'stamp_add','stamp_redeem'}:
@@ -672,14 +706,16 @@ def confirm_claim(*, business, code, actor_id):
         card.save(update_fields=['current_stamps','updated_at'])
     elif claim.action_type == 'discount_redeem' and claim.payload.get('rewardId'):
         reward = eligible_reward(business, claim.customer, claim.payload['rewardId'],
-                                 membership.points_balance)
+                                 membership.points_balance, location=location, verify_location=True)
+        check_offer_version(claim, reward)
         RewardRedemption.objects.create(reward=reward, claim=claim, business=business,
                                         customer=claim.customer, confirmed_by=actor_id)
         event = 'reward_redeem'
         metadata = {'reward_id': str(reward.id), 'label': reward.name}
     else:
         campaign = eligible_campaign(business, claim.customer, claim.action_type,
-                                     claim.payload.get('campaignId'))
+                                     claim.payload.get('campaignId'), location=location, verify_location=True)
+        check_offer_version(claim, campaign)
         CampaignRedemption.objects.create(campaign=campaign, business=business,
                                           customer=claim.customer, claim_request=claim)
         points = campaign.reward_points if claim.action_type == 'points_boost' else 0
@@ -694,16 +730,25 @@ def confirm_claim(*, business, code, actor_id):
         membership.tier = compute_member_tier(membership.points_balance, Business.objects.get(pk=business.pk))
         membership.save(update_fields=['tier'])
     LoyaltyEvent.objects.create(business=business, customer=claim.customer, event_type=event,
-                                points_delta=points, metadata={**metadata, 'claim_id': str(claim.id)})
+                                points_delta=points, metadata={**metadata, 'claim_id': str(claim.id), 'actor_id': str(actor_id), 'offer_snapshot': claim.offer_snapshot, **({'location_id': str(location.id)} if location else {})})
     claim.status = 'approved'
     claim.approved_at = timezone.now()
-    claim.save(update_fields=['status','approved_at'])
+    if location:
+        claim.location = location
+        claim.location_snapshot = {'id': str(location.pk), 'name': location.name, 'address': location.address, 'city': location.city}
+    claim.save(update_fields=['status','approved_at','location','location_snapshot'])
     audit_success(actor_id, business.id)
     return {'ok':True,'message':'Validacion aplicada correctamente.','httpStatus':200,
             'customerName': claim.customer.full_name, 'actionType': claim.action_type}
 
 
-def preview_claim(*, business, code):
+def check_offer_version(claim, offer):
+    # Pauses, expiration and quotas are checked independently by eligible_* first.
+    if claim.offer_snapshot and claim.offer_snapshot.get('version') != offer.offer_version:
+        raise Conflict('Las condiciones del beneficio cambiaron. Genera un nuevo código.')
+
+
+def preview_claim(*, business, code, location=None):
     claim = _claim_by_code(business, code, lock=False)
     if claim.status != 'pending':
         raise Conflict('Este codigo ya fue procesado.')
@@ -726,11 +771,13 @@ def preview_claim(*, business, code):
         benefit_title = 'Sumar sello' if claim.action_type == 'stamp_add' else 'Redimir tarjeta'
         detail = f"{card.current_stamps}/{card.required_stamps} sellos ({card.reward_name})"
     elif claim.action_type == 'discount_redeem' and claim.payload.get('rewardId'):
-        reward = eligible_reward(business, claim.customer, claim.payload['rewardId'], membership.points_balance, lock=False)
+        reward = eligible_reward(business, claim.customer, claim.payload['rewardId'], membership.points_balance, lock=False, location=location, verify_location=True)
+        check_offer_version(claim, reward)
         benefit_title = reward.name
         detail = reward.description or f"Recompensa ({reward.type})"
     else:
-        campaign = eligible_campaign(business, claim.customer, claim.action_type, claim.payload.get('campaignId'), lock=False)
+        campaign = eligible_campaign(business, claim.customer, claim.action_type, claim.payload.get('campaignId'), lock=False, location=location, verify_location=True)
+        check_offer_version(claim, campaign)
         benefit_title = campaign.name
         detail = f"{campaign.discount_percent}% de descuento" if campaign.discount_percent else f"+{campaign.reward_points} puntos"
 

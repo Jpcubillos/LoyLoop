@@ -8,7 +8,7 @@ export async function createBusinessUser(formData:FormData) {
   const email=String(formData.get('email')??'').trim().toLowerCase();
   if(!full_name || !email) throw new Error('El nombre y correo son obligatorios.');
   await backendRequest(`/businesses/${business.id}/staff/`,'POST',{
-    full_name,email,business_role:String(formData.get('business_role')??'cashier'),active:true,
+    full_name,email,business_role:String(formData.get('business_role')??'cashier'),active:true,location_scope:formData.getAll('location_scope').map(String),
   });
   revalidatePath('/dashboard/configuracion');
 }
@@ -19,7 +19,7 @@ export async function updateAppUserRole(formData:FormData) {
   if(!/^[0-9a-f-]{36}$/i.test(id)) throw new Error('Registro no valido.');
   if(formData.get('account_type')!=='business') throw new Error('La conversion de cuentas requiere revision de soporte.');
   await backendRequest(`/businesses/${business.id}/staff/${id}/`,'PATCH',{
-    business_role:String(formData.get('business_role')??''),active:formData.get('active')==='on',
+    business_role:String(formData.get('business_role')??''),active:formData.get('active')==='on',location_scope:formData.getAll('location_scope').map(String),
   });
   revalidatePath('/dashboard/configuracion');
 }

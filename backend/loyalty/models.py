@@ -101,6 +101,7 @@ class AppUser(models.Model):
     business = models.ForeignKey('Business', on_delete=models.CASCADE, db_column='business_id', null=True, blank=True)
     customer = models.ForeignKey('CustomerProfile', on_delete=models.CASCADE, db_column='customer_id', null=True, blank=True)
     business_role = models.TextField(null=True, blank=True)
+    location_scope = models.JSONField(default=list, db_default=[])
     customer_segment = models.TextField(null=True, blank=True)
     active = models.BooleanField(default=True, db_default=True)
     created_at = models.DateTimeField(default=dj_timezone.now, db_default=TransactionNow())
@@ -171,6 +172,10 @@ class Reward(models.Model):
     ends_at = models.DateTimeField(null=True, blank=True)
     idempotency_key = models.CharField(max_length=128, null=True, blank=True)
     idempotency_fingerprint = models.CharField(max_length=64, null=True, blank=True)
+    offer_version = models.PositiveIntegerField(default=1, db_default=1)
+    minimum_tier = models.CharField(max_length=16, default='Miembro', db_default='Miembro', choices=[(v,v) for v in ('Miembro','Frecuente','Distinguido','VIP')])
+    minimum_stamps = models.PositiveIntegerField(default=0, db_default=0)
+    location_scope = models.JSONField(default=list, db_default=[])
     active = models.BooleanField(default=True, db_default=True)
     created_at = models.DateTimeField(default=dj_timezone.now, db_default=TransactionNow())
     class Meta:
@@ -255,6 +260,10 @@ class Campaign(models.Model):
     ends_at = models.DateTimeField(null=True, blank=True)
     idempotency_key = models.CharField(max_length=128, null=True, blank=True)
     idempotency_fingerprint = models.CharField(max_length=64, null=True, blank=True)
+    offer_version = models.PositiveIntegerField(default=1, db_default=1)
+    minimum_tier = models.CharField(max_length=16, default='Miembro', db_default='Miembro', choices=[(v,v) for v in ('Miembro','Frecuente','Distinguido','VIP')])
+    minimum_stamps = models.PositiveIntegerField(default=0, db_default=0)
+    location_scope = models.JSONField(default=list, db_default=[])
     active = models.BooleanField(default=True, db_default=True)
     created_at = models.DateTimeField(default=dj_timezone.now, db_default=TransactionNow())
     class Meta:
@@ -345,6 +354,7 @@ class ClaimRequest(models.Model):
     manual_code_hash = models.CharField(max_length=64, unique=True, null=True, blank=True)
     idempotency_key = models.CharField(max_length=120, null=True, blank=True)
     request_fingerprint = models.CharField(max_length=64, null=True, blank=True)
+    offer_snapshot = models.JSONField(default=dict, db_default={})
     location = models.ForeignKey('BusinessLocation', null=True, blank=True, on_delete=models.SET_NULL, related_name='+')
     location_snapshot = models.JSONField(default=dict, db_default={})
     approved_at = models.DateTimeField(null=True, blank=True)
@@ -413,6 +423,8 @@ class ActivityReceipt(models.Model):
     fingerprint = models.CharField(max_length=64)
     actor_id = models.UUIDField()
     points_awarded = models.PositiveIntegerField(default=0)
+    xp_awarded = models.PositiveIntegerField(default=0, db_default=0)
+    xp_rule_version = models.PositiveIntegerField(default=1, db_default=1)
     stamps_awarded = models.PositiveIntegerField(default=0)
     rule_version = models.PositiveIntegerField(default=1, db_default=1)
     reversed_at = models.DateTimeField(null=True, blank=True)
@@ -466,6 +478,7 @@ class BusinessPlanAssignment(models.Model):
     plan_code = models.CharField(max_length=16, choices=[(p, p) for p in ('STARTER', 'GROWTH', 'PRO')])
     status = models.CharField(max_length=16, choices=[(p,p) for p in ('trial','active','suspended','cancelled')])
     updated_by = models.UUIDField()
+    change_history = models.JSONField(default=list, db_default=[])
     updated_at = models.DateTimeField(default=dj_timezone.now, db_default=TransactionNow())
 
     class Meta:
@@ -567,3 +580,18 @@ class MissionCompletion(models.Model):
             models.Index(fields=['business', 'customer'], name='mission_comp_biz_cust_idx'),
         ]
 
+
+
+class SecurityAuditEvent(models.Model):
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, db_default=RandomUUID())
+    event = models.CharField(max_length=40)
+    outcome = models.CharField(max_length=16)
+    actor_id = models.UUIDField(null=True)
+    tenant_id = models.UUIDField(null=True)
+    origin = models.CharField(max_length=200, blank=True, default='', db_default='')
+    trace_id = models.CharField(max_length=32, blank=True, default='', db_default='')
+    created_at = models.DateTimeField(default=dj_timezone.now, db_default=TransactionNow())
+
+    class Meta:
+        db_table = 'security_audit_events'
+        indexes = [models.Index(fields=['tenant_id', 'created_at'], name='security_audit_tenant_ts_idx')]

@@ -90,3 +90,16 @@ tests:
               severity: warning
             exp_annotations:
               summary: HTTP p95 latency exceeds two seconds
+
+  - interval: 5s
+    input_series:
+      - series: 'loyloop_http_requests_total{status="403"}'
+        values: '0+5x120'
+    alert_rule_test:
+      - eval_time: 3m
+        alertname: LoyLoopSecurityDenials
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+            exp_annotations:
+              summary: Repeated authorization or authentication failures

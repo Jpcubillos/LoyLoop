@@ -1,4 +1,5 @@
 import { CreditCard, Save, ShieldCheck, Sparkles, Wallet } from "lucide-react";
+import { backendRequest, dashboardBusiness } from "@/lib/backend/server";
 import { BusinessSettingsPanel } from "@/components/business-settings-panel";
 import { createBusinessUser, updateAppUserRole, updateBusinessSegmentationRules, updateBusinessAwardRules, updateBusinessSecurityPolicy } from "@/lib/actions/app-users";
 import { getAppUsers } from "@/lib/data/app-users";
@@ -12,6 +13,8 @@ const businessRoles = [
 
 export default async function ConfiguracionPage() {
   const users = await getAppUsers();
+  const selected = await dashboardBusiness();
+  const locations = await backendRequest<{id:string;name:string;active:boolean}[]>(`/v1/businesses/${selected.id}/locations/`);
   const businessSettings = await getBusinessSettings();
   const business = await getCafeCentral();
   const awardRules = await getBusinessAwardRules();
@@ -114,11 +117,13 @@ export default async function ConfiguracionPage() {
                   ))}
                 </select>
               </label>
+              <fieldset className="grid gap-1 text-xs font-bold text-muted md:col-span-3"><legend>Sedes autorizadas (opcional)</legend>{locations.filter(l=>l.active).map(l=><label key={l.id} className="flex gap-2"><input type="checkbox" name="location_scope" value={l.id}/>{l.name}</label>)}</fieldset>
               <button className="btn-primary h-10 text-xs">Crear usuario</button>
             </form>
             <p className="mb-4 text-xs leading-5 text-muted">
               El dueños crea aqui administradores y cajeros del comercio. Para login real, ese correo tambien debe existir en Supabase Auth.
             </p>
+            <p className="mb-3 text-xs text-muted">Sin sedes seleccionadas, el empleado puede operar en todas las sedes activas del comercio. Limita el acceso seleccionando las sedes autorizadas.</p>
             <div className="grid gap-3">
               {users.map((user) => (
                 <form key={user.id} action={updateAppUserRole} className="grid gap-3 rounded-lg border border-line p-4 lg:grid-cols-[1.5fr_1fr_1fr_auto] lg:items-end">
@@ -142,6 +147,7 @@ export default async function ConfiguracionPage() {
                       ))}
                     </select>
                   </label>
+                  <fieldset className="grid gap-1 text-xs font-bold text-muted"><legend>Sedes autorizadas</legend>{locations.filter(l=>l.active || user.locationScope.includes(l.id)).map(l=><label key={l.id} className="flex gap-2"><input type="checkbox" name="location_scope" value={l.id} defaultChecked={user.locationScope.includes(l.id)}/>{l.name}{!l.active ? " (pausada)" : ""}</label>)}</fieldset>
                   <div className="flex items-center gap-2">
                     <label className="flex items-center gap-2 text-sm font-bold">
                       <input name="active" type="checkbox" defaultChecked={user.active} />

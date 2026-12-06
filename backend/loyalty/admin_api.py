@@ -12,7 +12,8 @@ from .access import account_for, business_for, require_mfa
 from .api import AuthenticatedView, StrictSerializer
 from .cutover import require_cutover
 from .customer_api import strict, invalid, audited
-from .models import AppUser, Business, BusinessLead, PlatformBusinessApprover
+from .models import AppUser, Business, BusinessLead, PlatformBusinessApprover, BusinessLocation
+from .plan_policy import entitlement
 
 
 def confirmed_auth(email, required=True):
@@ -119,9 +120,17 @@ class StaffSerializer(StrictSerializer):
     email=serializers.EmailField(max_length=254)
     full_name=serializers.CharField(max_length=160)
     business_role=serializers.ChoiceField(choices=['owner','manager','cashier'])
+    location_scope=serializers.ListField(child=serializers.UUIDField(), max_length=100, required=False)
+
+    def validate_location_scope(self, value):
+        business=self.context['business']
+        ids=set(value)
+        if len(ids)!=len(value) or BusinessLocation.objects.filter(business=business, active=True, pk__in=ids).count()!=len(ids):
+            raise serializers.ValidationError('Selecciona únicamente sedes activas del comercio, sin duplicados.')
+        return sorted(str(i) for i in ids)
     class Meta:
         model=AppUser
-        fields=['id','email','full_name','business_role','active']
+        fields=['id','email','full_name','business_role','active','location_scope']
         read_only_fields=['id']
 
 
@@ -132,7 +141,7 @@ class StaffView(AuthenticatedView):
 
     def post(self,request,business_id):
         business=business_for(request.user,business_id,{'owner'})
-        serializer=StaffSerializer(data=request.data)
+        serializer=StaffSerializer(data=request.data,context={'business':business})
         serializer.is_valid(raise_exception=True)
         email=serializer.validated_data['email'].strip().lower()
         auth_id=confirmed_auth(email)
@@ -142,13 +151,15 @@ class StaffView(AuthenticatedView):
                 cursor.execute('SELECT pg_advisory_xact_lock(hashtextextended(%s,39))',[str(auth_id)])
             if AppUser.objects.filter(auth_user_id=auth_id).exists() or AppUser.objects.filter(email__iexact=email).exists():
                 invalid('La cuenta ya tiene un perfil. Edita su acceso existente.')
+            Business.objects.select_for_update().get(pk=business.pk)
+            entitlement(business, 'staff', count=AppUser.objects.filter(business=business,account_type='business',active=True).count())
             item=serializer.save(email=email,auth_user_id=auth_id,account_type='business',business=business)
             audited(request.user,business)
         return Response(StaffSerializer(item).data,status=201)
 
     def patch(self,request,business_id,item_id):
         business=business_for(request.user,business_id,{'owner'})
-        strict(request.data,['full_name','business_role','active'])
+        strict(request.data,['full_name','business_role','active','location_scope'])
         with transaction.atomic():
             # Lock the tenant before staff rows to serialize owner changes.
             Business.objects.select_for_update().get(pk=business.pk)
@@ -161,8 +172,10 @@ class StaffView(AuthenticatedView):
                 if not business.owner_user_id and not AppUser.objects.filter(
                         business=business,active=True,business_role='owner',auth_user__isnull=False).exclude(pk=item.pk).exists():
                     invalid('El comercio debe conservar al menos un propietario activo.')
-            serializer=StaffSerializer(item,data=request.data,partial=True)
+            serializer=StaffSerializer(item,data=request.data,partial=True,context={'business':business})
             serializer.is_valid(raise_exception=True)
+            if serializer.validated_data.get('active') is True and not item.active:
+                entitlement(business, 'staff', count=AppUser.objects.filter(business=business,account_type='business',active=True).count())
             serializer.save()
             audited(request.user,business)
         return Response(serializer.data)

@@ -11,6 +11,7 @@ from .api import ensure_customer
 from .access import account_for
 from .cutover import require_domain
 from .domain_services import segment
+from .offer_policy import conditions_met, describe_conditions
 from .tier_policy import member_progress
 from .location_validators import build_maps_url
 from .mission_services import mission_window
@@ -116,6 +117,8 @@ class DiscoveryView(APIView):
                     stamps_data and stamps_data['eligible'] if is_stamp_reward else r.type in {'discount', 'product'}
                 ))
                 condition = f"Requiere {points_req} puntos acumulados (no se descuentan)" if points_req > 0 else "Disponible para miembros"
+                eligible = eligible and conditions_met(r,business,member)
+                condition = describe_conditions(r, condition)
                 rewards_list.append({
                     'id': str(r.id),
                     'business_id': str(r.business_id),
@@ -149,6 +152,8 @@ class DiscoveryView(APIView):
                 segment_eligible = (c.audience_segment == user_segment) if (customer and member) else False
                 eligible = bool(member and segment_eligible and time_eligible and quota_available and not already_redeemed)
                 condition = f"{c.discount_percent}% de descuento" if c.discount_percent else (f"+{c.reward_points} puntos" if c.reward_points else "Promoción especial")
+                eligible = eligible and conditions_met(c,business,member)
+                condition = describe_conditions(c, condition)
                 campaigns_list.append({
                     'id': str(c.id),
                     'business_id': str(c.business_id),
@@ -414,6 +419,8 @@ class DiscoveryView(APIView):
             eligible = bool(m and segment_eligible and points_eligible and quota_available and
                             r.type in {'discount', 'product'} and not is_stamp_reward)
             condition = f"Requiere {points_req} puntos acumulados (no se descuentan)" if points_req > 0 else "Disponible para miembros"
+            eligible = eligible and conditions_met(r,b,m)
+            condition = describe_conditions(r, condition)
             rewards_list.append({
                 'id': str(r.id),
                 'business_id': str(r.business_id),
@@ -448,6 +455,8 @@ class DiscoveryView(APIView):
             segment_eligible = (c.audience_segment == customer_segment(b)) if (customer and m) else False
             eligible = bool(m and segment_eligible and time_eligible and quota_available and not already_redeemed)
             condition = f"{c.discount_percent}% de descuento" if c.discount_percent else (f"+{c.reward_points} puntos" if c.reward_points else "Promoción especial")
+            eligible = eligible and conditions_met(c,b,m)
+            condition = describe_conditions(c, condition)
             campaigns_list.append({
                 'id': str(c.id),
                 'business_id': str(c.business_id),

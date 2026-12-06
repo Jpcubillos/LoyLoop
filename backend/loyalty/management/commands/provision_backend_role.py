@@ -29,6 +29,14 @@ def grant_runtime_access(cursor):
         cursor.execute('ALTER TABLE '+table+' ENABLE ROW LEVEL SECURITY')
         cursor.execute('DROP POLICY IF EXISTS loyloop_django_runtime ON '+table)
         cursor.execute('CREATE POLICY loyloop_django_runtime ON '+table+' FOR '+('SELECT' if readonly else 'ALL')+' TO '+ROLE+' USING (true)'+('' if readonly else ' WITH CHECK (true)'))
+    if 'security_audit_events' in existing:
+        cursor.execute('ALTER TABLE public.security_audit_events ENABLE ROW LEVEL SECURITY')
+        cursor.execute('REVOKE ALL ON public.security_audit_events FROM '+ROLE)
+        cursor.execute('GRANT SELECT, INSERT ON public.security_audit_events TO '+ROLE)
+        cursor.execute('DROP POLICY IF EXISTS loyloop_audit_read ON public.security_audit_events')
+        cursor.execute('DROP POLICY IF EXISTS loyloop_audit_append ON public.security_audit_events')
+        cursor.execute('CREATE POLICY loyloop_audit_read ON public.security_audit_events FOR SELECT TO '+ROLE+' USING (true)')
+        cursor.execute('CREATE POLICY loyloop_audit_append ON public.security_audit_events FOR INSERT TO '+ROLE+' WITH CHECK (true)')
     if 'django_migrations' in existing:
         cursor.execute('GRANT SELECT ON public.django_migrations TO '+ROLE)
         cursor.execute('DROP POLICY IF EXISTS loyloop_django_runtime ON public.django_migrations')

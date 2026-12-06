@@ -13,3 +13,5 @@ test("Expo Router query parsing still decodes Unicode after the dependency updat
 });
 
 require("./mvp-membership.test.cjs");
+
+require("./mvp-batch2.test.cjs");
