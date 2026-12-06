@@ -29,6 +29,7 @@ class Business(models.Model):
     is_published = models.BooleanField(default=True, db_default=True)
     timezone = models.CharField(max_length=64, default='America/Bogota', db_default='America/Bogota')
     opening_hours = models.JSONField(default=dict, db_default={})
+    local_tier_rules = models.JSONField(default=list, db_default=[])
     owner_user = models.ForeignKey('SupabaseAuthUser', on_delete=models.SET_NULL, db_column='owner_user_id', null=True, blank=True)
     created_at = models.DateTimeField(default=dj_timezone.now, db_default=TransactionNow())
     class Meta:

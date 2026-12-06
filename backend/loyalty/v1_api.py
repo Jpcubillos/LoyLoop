@@ -17,7 +17,8 @@ from .api import AuthenticatedView, ensure_customer
 from .cutover import require_domain
 from .domain_services import (invalid, strict, record_confirmed_activity,
     activity_result, issue_identification, consume_identification, audit_success,
-    get_active_award_rule, set_business_award_rule, reverse_confirmed_activity)
+    get_active_award_rule, set_business_award_rule, reverse_confirmed_activity, set_local_tier_rule)
+from .tier_policy import current_policy, member_progress, LEVELS
 from .location_validators import (
     BUSINESS_CATEGORIES,
     build_maps_url,
@@ -470,17 +471,47 @@ class MyMembershipsView(DomainView):
                           'businessName':item.business.name,'pointsAccumulated':item.points_balance,
                           'businessSlug':item.business.slug,'category':item.business.category,
                           'creditBalanceCents':item.credit_balance_cents,
-                          'tier':item.tier, 'joinedAt':item.joined_at.isoformat()}
+                          **member_progress(item.points_balance, item.business), 'joinedAt':item.joined_at.isoformat()}
                          for item in rows])
 
 
 class MerchantMembershipsView(DomainView):
     def get(self, request, business_id):
         business = business_for(request.user,business_id,{'owner','manager'})
-        rows = BusinessMembership.objects.filter(business=business).select_related('customer').order_by('joined_at','pk')[:100]
-        return Response([{'id':str(item.id),'customerName':item.customer.full_name,
-                          'pointsAccumulated':item.points_balance, 'tier':item.tier,
-                          'joinedAt':item.joined_at.isoformat()} for item in rows])
+        from django.db.models import OuterRef, Subquery, Sum, IntegerField, Value
+        from django.db.models.functions import Coalesce
+        class Filters(serializers.Serializer):
+            q = serializers.CharField(max_length=100, required=False, allow_blank=True)
+            tier = serializers.ChoiceField(choices=['Miembro','Frecuente','Distinguido','VIP'], required=False)
+            page = serializers.IntegerField(min_value=1, max_value=100000, required=False)
+        if set(request.query_params) - {'q','tier','page'} or any(len(values)!=1 for _,values in request.query_params.lists()):
+            invalid('Filtros no admitidos.')
+        filters = Filters(data=request.query_params)
+        filters.is_valid(raise_exception=True)
+        f = filters.validated_data
+        rows = BusinessMembership.objects.filter(business=business).select_related('customer')
+        if f.get('q'):
+            rows = rows.filter(customer__full_name__icontains=f['q'])
+        thresholds = current_policy(business)['thresholds']
+        ranges = dict(zip(LEVELS, zip([0,*thresholds], [*thresholds,None])))
+        if f.get('tier'):
+            low, high = ranges[f['tier']]
+            rows = rows.filter(points_balance__gte=low)
+            if high is not None:
+                rows = rows.filter(points_balance__lt=high)
+        # Only active cards from the selected tenant; no contact data is exported.
+        cards = StampCard.objects.filter(business=business,customer_id=OuterRef('customer_id'),active=True).order_by().values('customer_id').annotate(total=Sum('current_stamps')).values('total')
+        rows = rows.annotate(stamps=Coalesce(Subquery(cards,output_field=IntegerField()),Value(0))).order_by('customer__full_name','pk')
+        paged = 'page' in f
+        page = f.get('page',1)
+        start = (page-1)*100
+        result = [{'id':str(item.id),'customerName':item.customer.full_name,
+                   'pointsAccumulated':item.points_balance,**member_progress(item.points_balance,business),
+                   'stamps':item.stamps,'status':'member','joinedAt':item.joined_at.isoformat()}
+                  for item in rows[start:start+101]]
+        if not paged:
+            return Response(result[:100])
+        return Response({'items':result[:100],'page':page,'hasNext':len(result)>100})
 
 
 class MyPointsView(DomainView):
@@ -489,7 +520,7 @@ class MyPointsView(DomainView):
         members = BusinessMembership.objects.filter(customer=customer).select_related('business').order_by('business_id')[:100]
         events = LoyaltyEvent.objects.filter(customer=customer).order_by('-created_at','id')[:100]
         return Response({'memberships':[{'businessId':str(m.business_id),'pointsAccumulated':m.points_balance,
-                       'tier':m.tier} for m in members],
+                       **member_progress(m.points_balance, m.business)} for m in members],
             'events':[{'id':str(e.id),'businessId':str(e.business_id),
                       'type':e.event_type,'pointsDelta':e.points_delta,
                       'createdAt':e.created_at.isoformat()} for e in events]})
@@ -576,6 +607,25 @@ class MyMissionsView(DomainView):
             }
             for r in rows
         ])
+
+
+class BusinessTierRulesView(DomainView):
+    def get(self, request, business_id):
+        business = business_for(request.user,business_id,{'owner','manager'})
+        return Response({**current_policy(business), 'history': business.local_tier_rules or [current_policy(business)]})
+
+    def put(self, request, business_id):
+        business = business_for(request.user,business_id,{'owner','manager'})
+        strict(request.data,['expectedVersion','thresholds'])
+        if type(request.data.get('expectedVersion')) is not int or not isinstance(request.data.get('thresholds'), list) or any(type(value) is not int for value in request.data['thresholds']):
+            invalid('Los umbrales y la versión deben ser enteros.')
+        class RuleInput(serializers.Serializer):
+            expectedVersion = serializers.IntegerField(min_value=1)
+            thresholds = serializers.ListField(child=serializers.IntegerField(min_value=1,max_value=2147483647),min_length=3,max_length=3)
+        data = RuleInput(data=request.data)
+        data.is_valid(raise_exception=True)
+        return Response(set_local_tier_rule(business=business,actor_id=request.user.id,
+            expected_version=data.validated_data['expectedVersion'],thresholds=data.validated_data['thresholds']))
 
 
 class BusinessAwardRulesView(DomainView):

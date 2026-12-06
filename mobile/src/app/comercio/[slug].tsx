@@ -1,5 +1,5 @@
 import { useLocalSearchParams, router } from "expo-router";
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import { Image } from "expo-image";
 import { ScrollView, Share, View } from "react-native";
@@ -35,6 +35,7 @@ export default function ComercioDetalleScreen() {
   const load = useCallback(() => getBusinessDetail(slug), [slug]);
   const { data: detail, loading, error, reload } = useResource(load);
   const [joining, setJoining] = useState(false);
+  const joinLock = useRef(false);
   const [actionError, setActionError] = useState("");
   const [locations, setLocations] = useState(false);
   const [favorite, setFavorite] = useState(false);
@@ -45,7 +46,8 @@ export default function ComercioDetalleScreen() {
     );
   }, [slug]);
   async function join() {
-    if (!detail) return;
+    if (!detail || joinLock.current) return;
+    joinLock.current = true;
     setJoining(true);
     setActionError("");
     try {
@@ -56,17 +58,12 @@ export default function ComercioDetalleScreen() {
         err instanceof Error ? err.message : "No pudimos unirte al comercio.",
       );
     } finally {
+      joinLock.current = false;
       setJoining(false);
     }
   }
   function showQr() {
-    if (detail)
-      setClaim({
-        title: "Acumular un sello",
-        businessName: detail.name,
-        businessSlug: detail.slug,
-        action: "stamp_add",
-      });
+    if (detail?.isMember) router.push({pathname:"/identificacion",params:{businessId:detail.id}});
   }
   return (
     <Screen tabs={false} padding={0}>

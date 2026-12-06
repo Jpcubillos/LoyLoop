@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { Linking, Pressable, View } from "react-native";
+import { Linking, Platform, Pressable, View } from "react-native";
 import { palette as c } from "@/constants/loyloop";
 import {
   Button,
@@ -9,6 +9,7 @@ import {
   Txt,
   ui,
 } from "@/components/ui/loyloop";
+import { externalMapUrls } from "@/lib/mvp-membership";
 import type { BusinessDetail } from "@/lib/loyloop-data";
 export const sortOptions = [
   "Más usados",
@@ -116,103 +117,15 @@ export function Locations({
 }) {
   const [error, setError] = useState("");
   async function navigate(location: BusinessDetail["locations"][number]) {
-    try {
-      const target =
-        location.mapsUrl && location.mapsUrl.startsWith("https://www.google.com/maps/")
-          ? location.mapsUrl
-          : location.latitude != null && location.longitude != null
-            ? `https://www.google.com/maps/search/?api=1&query=${location.latitude},${location.longitude}`
-            : `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(location.address)}`;
-      await Linking.openURL(target);
-    } catch {
-      setError("No pudimos abrir el mapa. Inténtalo de nuevo.");
+    setError("");
+    for (const target of externalMapUrls(location, Platform.OS)) {
+      try { await Linking.openURL(target); return; } catch { /* Try the safe web fallback. */ }
     }
+    setError("No pudimos abrir el mapa. Mantén presionada la dirección para copiarla.");
   }
   return (
     <View style={{ gap: 12 }}>
-      {!!locations.length && (
-        <View
-          accessibilityLabel="Vista ilustrativa de las ubicaciones"
-          style={{
-            height: 166,
-            borderRadius: 16,
-            backgroundColor: "#EDF1F1",
-            overflow: "hidden",
-          }}
-        >
-          {[25, 65, 110, 150].map((top) => (
-            <View
-              key={top}
-              style={{
-                position: "absolute",
-                top,
-                left: -20,
-                width: "120%",
-                height: 3,
-                backgroundColor: "#fff",
-                transform: [{ rotate: "-7deg" }],
-              }}
-            />
-          ))}
-          {[45, 110, 190, 270].map((left) => (
-            <View
-              key={left}
-              style={{
-                position: "absolute",
-                left,
-                top: -20,
-                width: 3,
-                height: 220,
-                backgroundColor: "#D8E1E0",
-                transform: [{ rotate: "-10deg" }],
-              }}
-            />
-          ))}
-          <View
-            style={{
-              position: "absolute",
-              right: 20,
-              top: 15,
-              width: 82,
-              height: 37,
-              backgroundColor: "#DBECD9",
-              borderRadius: 16,
-            }}
-          />
-          {locations.slice(0, 2).map((location, i) => (
-            <Pressable
-              key={location.id}
-              accessibilityRole="button"
-              onPress={() => navigate(location)}
-              style={{
-                position: "absolute",
-                left: i ? "62%" : "23%",
-                top: i ? 90 : 58,
-                alignItems: "center",
-              }}
-            >
-              <Icon name="location" size={35} />
-              <View
-                style={{
-                  backgroundColor: "#fff",
-                  paddingHorizontal: 12,
-                  paddingVertical: 4,
-                  borderRadius: 12,
-                }}
-              >
-                <Txt size={9}>{location.name}</Txt>
-              </View>
-            </Pressable>
-          ))}
-          <Txt
-            size={9}
-            color={c.muted}
-            style={{ position: "absolute", bottom: 6, right: 10 }}
-          >
-            Vista de referencia · Abre el mapa para navegar
-          </Txt>
-        </View>
-      )}
+      {!locations.length && <Txt color={c.muted}>No hay sedes publicadas.</Txt>}
       {locations.map((location) => (
         <View key={location.id} style={[ui.card, { gap: 10 }]}>
           <View style={ui.row}>
@@ -226,14 +139,16 @@ export function Locations({
               </Txt>
             )}
           </View>
-          <Txt color={c.muted} size={12}>
+          <Txt selectable accessibilityLabel={`Dirección: ${location.address}. Mantén presionado para copiar.`} color={c.muted} size={12}>
             {location.address}
           </Txt>
+          {!location.hours && <Txt size={11} color={c.muted}>Horario no publicado</Txt>}
           {location.hours && (
             <Txt size={11} color="#008957">
               Horario · {location.hours}
             </Txt>
           )}
+          <Txt size={11} color={c.muted}>Mantén presionada la dirección para copiarla.</Txt>
           <Button
             title="Cómo llegar"
             icon="navigate-outline"

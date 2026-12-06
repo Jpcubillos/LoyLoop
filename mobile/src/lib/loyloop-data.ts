@@ -1,3 +1,4 @@
+import { localProgress } from "./mvp-membership";
 import type { DiscoveryData, DiscoveryDetail } from "./discovery-types";
 import { businessApi, discoveryApi } from "./business-api";
 import AsyncStorage from "@react-native-async-storage/async-storage";
@@ -18,6 +19,8 @@ export type BusinessSummary = {
   credit: string;
   tier: string;
   pointsToVip: number | null;
+  nextTier?: string | null;
+  tierRuleVersion?: number;
   isMember: boolean;
   isAvailable?: boolean;
   rating?: number;
@@ -194,7 +197,7 @@ export const fallbackBusinesses: BusinessSummary[] = [
   },
 ];
 export function nextCommerceTier(points: number) {
-  return points < 100 ? "Frecuente" : points < 250 ? "Distinguido" : "VIP";
+  return localProgress(points).nextTier ?? "VIP";
 }
 async function customerId() {
   return currentCustomerId();
@@ -225,7 +228,8 @@ export async function getBusinesses(params?: {
   const businesses = new Map<string, BusinessSummary>();
   for (let page = params?.page ?? 1; ; page++) {
     query.set("page", String(page));
-    const result = await discoveryApi<DiscoveryData>(`/discovery/?${query}`);
+    const request = params?.membership === "member" ? businessApi : discoveryApi;
+    const result = await request<DiscoveryData>(`/discovery/?${query}`);
     for (const business of mapBusinessPage(result)) businesses.set(business.id, business);
     if (params?.page !== undefined || !result.pagination?.hasNext) break;
   }
@@ -239,7 +243,6 @@ function mapBusinessPage(result: DiscoveryData): BusinessSummary[] {
   const rewards = { data: result.rewards };
   const campaigns = { data: result.campaigns };
   return (catalog.data ?? []).map((b) => {
-    const preview = fallbackBusinesses.find((item) => item.slug === b.slug);
     const now = Date.now();
     const campaign = campaigns.data?.find(
       (item) =>
@@ -271,10 +274,10 @@ function mapBusinessPage(result: DiscoveryData): BusinessSummary[] {
       logoUrl: b.logo_url,
       points,
       credit: campaign?.name || reward?.name || "",
-      rating: preview?.rating,
-      distance: preview?.distance,
-      tier: membership?.tier || "Miembro",
-      pointsToVip: null,
+      tier: membership?.tier ?? "Miembro",
+      pointsToVip: membership ? (membership.pointsToNextTier === undefined ? localProgress(points).remaining : membership.pointsToNextTier) : null,
+      nextTier: membership?.nextTier,
+      tierRuleVersion: membership?.tierRuleVersion,
       isMember: !!membership,
       isAvailable: (b as any).is_available ?? true,
       customerSegment,
@@ -417,17 +420,19 @@ export async function getBusinessDetail(slug: string): Promise<BusinessDetail> {
         description: bRow.description || "",
         address: bRow.address || "",
         logoUrl: bRow.logo_url,
-        points: bRow.points_balance ?? result.membership?.points_balance ?? 0,
+        points: result.membership?.points_balance ?? 0,
         credit: "",
-        tier: bRow.tier ?? result.membership?.tier ?? "Miembro",
-        pointsToVip: null,
-        isMember: Boolean(bRow.is_member ?? result.membership),
+        tier: result.membership?.tier ?? "Miembro",
+        pointsToVip: result.membership ? (result.membership.pointsToNextTier === undefined ? localProgress(result.membership.points_balance).remaining : result.membership.pointsToNextTier) : null,
+        nextTier: result.membership?.nextTier,
+        tierRuleVersion: result.membership?.tierRuleVersion,
+        isMember: Boolean(result.membership),
         isAvailable: bRow.is_available ?? true,
         customerSegment: bRow.customer_segment ?? undefined,
       }
-    : (await getBusinesses()).find((b) => b.slug === slug);
+    : undefined;
   if (!business) throw new Error("No encontramos este comercio.");
-  const stamps = { data: result.stamps };
+  const stamps = { data: business.isMember ? result.stamps : null };
   const rewards = { data: result.rewards };
   const campaigns = { data: result.campaigns };
   const missions = { data: result.missions };
@@ -629,14 +634,13 @@ export async function getBusinessDetail(slug: string): Promise<BusinessDetail> {
       onlyConfirmedActivities: bm.only_confirmed_activities !== false,
     })),
     locations: (result.business?.sedes ?? (business.address
-      ? [{ id: business.id, name: "Sede principal", address: business.address }]
+      ? [{ id: business.id, name: "Sede principal", address: business.address, city: "" }]
       : [])).map((sede) => {
       const openingHours = (sede as { opening_hours?: Record<string, { closed?: boolean; ranges?: { open: string; close: string }[] }> }).opening_hours;
+      const dayNames: Record<string,string> = {mon:"Lun",tue:"Mar",wed:"Mié",thu:"Jue",fri:"Vie",sat:"Sáb",sun:"Dom"};
       const hoursText = openingHours
         ? Object.entries(openingHours)
-            .filter(([, entry]) => !entry?.closed && entry?.ranges?.length)
-            .slice(0, 2)
-            .map(([day, entry]) => `${day} ${entry.ranges?.[0]?.open}-${entry.ranges?.[0]?.close}`)
+            .map(([day, entry]) => `${dayNames[day] ?? day}: ${entry?.closed ? "Cerrado" : (entry?.ranges ?? []).map(range=>`${range.open}–${range.close}`).join(", ") || "Sin horario"}`)
             .join(" · ")
         : undefined;
       return {

@@ -67,8 +67,9 @@ test('merchant catalog follows every page and retains the member-only filter', a
     compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
   }).outputText, {
     module, exports: module.exports, URLSearchParams, process: { env: {} },
-    require: name => name === './business-api' ? {
-      discoveryApi: async route => {
+    require: name => name === './mvp-membership' ? {localProgress: points=>({tier:points>=100?'Frecuente':'Miembro',remaining:100-points})} : name === './business-api' ? {
+      discoveryApi: async () => { throw new Error('Member-only discovery must require JWT'); },
+      businessApi: async route => {
         const query = new URL(route, 'https://example.test').searchParams;
         calls.push([query.get('page'), query.get('membership')]);
         const page = Number(query.get('page'));

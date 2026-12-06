@@ -15,6 +15,9 @@ export type MembershipRow = {
   business_id: string;
   points_balance: number;
   tier: string;
+  nextTier?: string | null;
+  pointsToNextTier?: number | null;
+  tierRuleVersion?: number;
 };
 export type ActivityRow = {
   id?: string;
@@ -76,6 +79,9 @@ export type DiscoveryDetail = {
     points_balance: number;
     credit_balance_cents?: number;
     tier: string;
+    nextTier?: string | null;
+    pointsToNextTier?: number | null;
+    tierRuleVersion?: number;
     joined_at?: string | null;
   } | null;
   rewards: ({

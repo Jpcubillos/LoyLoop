@@ -8,7 +8,7 @@ from rest_framework.exceptions import PermissionDenied
 from rest_framework.response import Response
 from .throttles import PrincipalScopedThrottle
 
-from .access import business_for
+from .access import business_for, account_for
 from .api import AuthenticatedView, ensure_customer
 from .domain_services import (invalid, strict, segment, eligible_campaign,
     eligible_reward, stamp_card, audit_success, issue_claim, claim_result, confirm_claim,
@@ -24,6 +24,9 @@ def audited(principal, business):
 class MembershipView(AuthenticatedView):
     def post(self, request, business_id):
         strict(request.data, [])
+        account = account_for(request.user)
+        if account and account.account_type != 'customer':
+            raise PermissionDenied('Solo clientes pueden unirse a un comercio.')
         inactive_biz_ids = BusinessPlanAssignment.objects.filter(
             status__in=['suspended', 'cancelled', 'inactive']
         ).values_list('business_id', flat=True)

@@ -23,6 +23,8 @@ export function ClaimValidator() {
   const [loading, setLoading] = useState(false);
   const [confirming, setConfirming] = useState(false);
   const [scanning, setScanning] = useState(false);
+  const [scanMode, setScanMode] = useState<"claim" | "identity">("claim");
+  const [scannedIdentity,setScannedIdentity] = useState<{code:string;scan:number}|null>(null);
   const [preview, setPreview] = useState<PreviewData | null>(null);
   const [businessSlug, setBusinessSlug] = useState("cafe-central");
   const [businessId, setBusinessId] = useState<string | null>(null);
@@ -140,6 +142,7 @@ export function ClaimValidator() {
       if (cancelled) return;
 
       const scanner = new Html5Qrcode("claim-qr-reader");
+      let handled=false;
       scannerRef.current = scanner;
 
       try {
@@ -147,10 +150,16 @@ export function ClaimValidator() {
           { facingMode: "environment" },
           { fps: 10, qrbox: { width: 240, height: 240 } },
           async (decodedText: string) => {
-            setCode(decodedText);
+            if(handled || cancelled) return;
+            handled=true;
             setScanning(false);
-            await scanner.stop();
-            await inspectCode(decodedText);
+            await scanner.stop().catch(() => {});
+            if (scanMode === "identity") {
+              setScannedIdentity({code:decodedText,scan:Date.now()});
+            } else {
+              setCode(decodedText);
+              await inspectCode(decodedText);
+            }
           },
           () => {}
         );
@@ -169,7 +178,7 @@ export function ClaimValidator() {
         scannerRef.current.stop().catch(() => {});
       }
     };
-  }, [scanning]);
+  }, [scanning, scanMode]);
 
   return (
     <div className="rounded-lg border border-line bg-white p-5">
@@ -266,7 +275,7 @@ export function ClaimValidator() {
         <div className="mt-4 grid gap-2">
           <input
             value={code}
-            onChange={(event) => setCode(event.target.value.toUpperCase())}
+            onChange={(event) => setCode(event.target.value)}
             onKeyDown={(e) => {
               if (e.key === "Enter") void inspectCode();
             }}
@@ -275,9 +284,9 @@ export function ClaimValidator() {
             aria-label="Código de validación del cliente"
           />
           <div className="grid grid-cols-2 gap-2">
-            <button className="btn-secondary" onClick={() => setScanning((value) => !value)}>
+            <button className="btn-secondary" onClick={() => {setScanMode("claim");setScanning((value) => !value);}}>
               <Camera className="h-4 w-4" />
-              {scanning ? "Cerrar cámara" : "Cámara"}
+              {scanning ? "Cerrar cámara" : "Escanear canje"}
             </button>
             <button className="btn-primary" onClick={() => inspectCode()} disabled={loading || !code.trim()}>
               {loading ? <Loader2 className="h-4 w-4 animate-spin" /> : <CheckCircle2 className="h-4 w-4" />}
@@ -313,6 +322,8 @@ export function ClaimValidator() {
         <OperatorActivityQuickPanel
           businessId={businessId}
           canReverse={businessRole === "owner" || businessRole === "manager"}
+          scannedIdentity={scannedIdentity}
+          onScanIdentity={() => {setPreview(null);setMessage("");setScanMode("identity");setScanning(true);}}
         />
       )}
     </div>
@@ -322,9 +333,13 @@ export function ClaimValidator() {
 function OperatorActivityQuickPanel({
   businessId,
   canReverse,
+  scannedIdentity,
+  onScanIdentity,
 }: {
   businessId: string;
   canReverse: boolean;
+  scannedIdentity:{code:string;scan:number}|null;
+  onScanIdentity:()=>void;
 }) {
   const [open, setOpen] = useState(false);
   const [identityCode, setIdentityCode] = useState("");
@@ -339,6 +354,7 @@ function OperatorActivityQuickPanel({
   const [locationId, setLocationId] = useState("");
   const [purchasePesos, setPurchasePesos] = useState("");
   const pendingActivity = useRef<{ fingerprint: string; key: string; membershipId: string } | null>(null);
+  useEffect(()=>{if(scannedIdentity){setIdentityCode(scannedIdentity.code);setOpen(true);setStatusMsg(null);}},[scannedIdentity]);
 
   useEffect(() => {
     if (!open) return;
@@ -383,7 +399,7 @@ function OperatorActivityQuickPanel({
         const idRes = await fetch(`/api/backend/v1/businesses/${businessId}/identify/`, {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ token: code }),
+          body: JSON.stringify({ code }),
         });
         const idData = await idRes.json().catch(() => null);
         if (!idRes.ok || !idData?.membershipId) {
@@ -493,7 +509,9 @@ function OperatorActivityQuickPanel({
                 className="rounded-lg border border-line p-2 font-normal" />
             </label>
           )}
+          <button type="button" className="btn-secondary" disabled={busy} onClick={onScanIdentity}><Camera className="h-4 w-4"/>Escanear QR de identificación</button>
           <input
+            aria-label="Código de identificación temporal"
             value={identityCode}
             onChange={(e) => setIdentityCode(e.target.value)}
             placeholder="Código de identificación temporal del cliente"

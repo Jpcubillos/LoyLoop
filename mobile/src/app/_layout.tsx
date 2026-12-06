@@ -10,6 +10,7 @@ import { ActivityIndicator, View } from "react-native";
 import { StatusBar } from "expo-status-bar";
 import { SafeAreaProvider } from "react-native-safe-area-context";
 import { AppearanceProvider } from "@/components/AppearanceProvider";
+import { TabUiProvider } from "@/components/TabUiProvider";
 import { SessionLifecycle } from "@/components/SessionLifecycle";
 
 export default function TabLayout() {
@@ -30,6 +31,7 @@ export default function TabLayout() {
       <AppearanceProvider>
         <SessionLifecycle />
         <StatusBar style="dark" />
+        <TabUiProvider>
         <Stack
           screenOptions={{
             headerShown: false,
@@ -37,7 +39,10 @@ export default function TabLayout() {
           }}
         >
           <Stack.Screen name="escanear" options={{ presentation: "modal" }} />
+          <Stack.Screen name="qr" options={{ presentation: "modal" }} />
+          <Stack.Screen name="identificacion" options={{ presentation: "modal" }} />
         </Stack>
+        </TabUiProvider>
       </AppearanceProvider>
     </SafeAreaProvider>
   );

@@ -1,10 +1,9 @@
-import { useLocalSearchParams } from "expo-router";
-import { useEffect, useMemo, useState } from "react";
+import { router, useLocalSearchParams } from "expo-router";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import { Pressable, ScrollView, View } from "react-native";
 import { CommerceCard } from "@/components/CommerceCard";
 import {
   CategoryChip,
-  Locations,
   SortOrder,
   SortTrigger,
 } from "@/components/CommerceControls";
@@ -20,25 +19,27 @@ import {
   Txt,
   ui,
 } from "@/components/ui/loyloop";
+import { useTabUiState } from "@/components/TabUiProvider";
 import { useResource } from "@/hooks/use-resource";
 import { getBusinesses } from "@/lib/loyloop-data";
 
 const PAGE_SIZE = 8;
 export default function ComerciosScreen() {
   const params = useLocalSearchParams<{ tab?: string }>();
-  const [tab, setTab] = useState<"Mis comercios" | "Explorar">(
-    params.tab === "explorar" ? "Explorar" : "Mis comercios",
+  const [tab, setTab] = useTabUiState<"Mis comercios" | "Explorar">("commerce.tab",
+    "Mis comercios",
   );
-  const [query, setQuery] = useState("");
-  const [category, setCategory] = useState("Todos");
-  const [sort, setSort] = useState<SortOrder>("Más usados");
+  const [query, setQuery] = useTabUiState("commerce.query", "");
+  const [category, setCategory] = useTabUiState("commerce.category", "Todos");
+  const [sort, setSort] = useTabUiState<SortOrder>("commerce.sort", "Más usados");
   const [map, setMap] = useState(false);
   const [page, setPage] = useState(1);
-  const { data = [], loading, error, reload } = useResource(getBusinesses);
+  const load = useCallback(() => getBusinesses({membership:tab === "Mis comercios" ? "member" : "all"}), [tab]);
+  const { data = [], loading, error, reload } = useResource(load);
   useEffect(() => {
     if (params.tab)
       setTab(params.tab === "explorar" ? "Explorar" : "Mis comercios");
-  }, [params.tab]);
+  }, [params.tab, setTab]);
   useEffect(() => {
     setPage(1);
   }, [query, category, tab, sort]);
@@ -89,7 +90,7 @@ export default function ComerciosScreen() {
             : "Encuentra tu próximo lugar favorito…"
         }
       />
-      <SortTrigger value={sort} onChange={setSort} />
+      <SortTrigger value={sort} onChange={setSort} options={["Más usados", "Nombre"]} />
       {tab === "Explorar" && (
         <ScrollView
           horizontal
@@ -213,16 +214,8 @@ export default function ComerciosScreen() {
         />
       )}
       <Sheet visible={map} title="Ubicaciones" onClose={() => setMap(false)}>
-        <Locations
-          locations={filtered
-            .filter((b) => b.address)
-            .map((b) => ({
-              id: b.id,
-              name: b.name,
-              address: b.address,
-              distance: b.distance,
-            }))}
-        />
+        <Txt>Selecciona un comercio para consultar sus sedes publicadas, horarios y navegación.</Txt>
+        {filtered.map(b=><Pressable key={b.id} accessibilityRole="button" onPress={()=>{setMap(false);router.push({pathname:"/comercio/[slug]",params:{slug:b.slug}});}} style={[ui.card,ui.row]}><Txt weight="semibold" style={{flex:1}}>{b.name}</Txt><Txt>Ver sedes</Txt></Pressable>)}
       </Sheet>
     </Screen>
   );

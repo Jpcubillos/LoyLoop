@@ -1,5 +1,5 @@
 import { Image } from "expo-image";
-import { useState } from "react";
+import { useTabUiState } from "@/components/TabUiProvider";
 import { ScrollView, View } from "react-native";
 import {
   MissionCard,
@@ -33,8 +33,8 @@ type TabType = (typeof v1Tabs)[number];
 
 export default function BeneficiosScreen() {
   const tabs = isV1 ? v1Tabs : mvpTabs;
-  const [tab, setTab] = useState<TabType>("Todos");
-  const [sort, setSort] = useState<SortOrder>("Disponibles primero");
+  const [tab, setTab] = useTabUiState<TabType>("benefits.tab", "Todos");
+  const [sort, setSort] = useTabUiState<SortOrder>("benefits.sort", "Disponibles primero");
   const { data, error, loading, reload } = useResource(load);
   const offers = (data?.offers ?? [])
     .slice()
