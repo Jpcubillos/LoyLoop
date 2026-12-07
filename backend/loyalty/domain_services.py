@@ -409,6 +409,9 @@ def record_confirmed_activity(*, business, membership_id, actor_id, reference,
         cursor.execute('SELECT pg_advisory_xact_lock(hashtextextended(%s, 73))',
                        [str(business.pk) + ':' + reference])
     existing = ActivityReceipt.objects.filter(business=business, reference=reference).first()
+    if not existing:
+        # Use the locked business when selecting current award and stamp terms.
+        business = Business.objects.select_for_update().get(pk=business.pk)
     active_rule = get_active_award_rule(business)
     rule_version = active_rule.version
 
@@ -447,8 +450,6 @@ def record_confirmed_activity(*, business, membership_id, actor_id, reference,
         if existing.fingerprint != fingerprint:
             raise Conflict('La referencia pertenece a una actividad diferente.')
         return existing, False
-    # Serialize plan changes and quota checks with the tenant row.
-    Business.objects.select_for_update().get(pk=business.pk)
     entitlement(business, 'activities')
     if activity_type == 'purchase' and active_rule.min_purchase_cents and (purchase_cents or 0) < active_rule.min_purchase_cents:
         invalid('El importe de la compra no alcanza el minimo de la regla vigente.')
