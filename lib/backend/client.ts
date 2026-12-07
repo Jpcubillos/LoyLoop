@@ -21,7 +21,8 @@ export async function backendClient<T>(
   body?:unknown,
   extraHeaders?: Record<string, string>,
 ):Promise<T> {
-  if (!/^\/[a-zA-Z0-9_/-]+\/$/.test(path)) throw new Error('Ruta no valida.');
+  const allowed = method === "GET" ? /^\/[a-zA-Z0-9_/-]+\/(?:\?[a-zA-Z0-9_.+~*=&%-]*)?$/ : /^\/[a-zA-Z0-9_/-]+\/$/;
+  if (!allowed.test(path)) throw new Error('Ruta no valida.');
   const response=await fetch('/api/backend'+path,{
     method,headers:{'Content-Type':'application/json', ...(extraHeaders ?? {})},cache:'no-store',
     ...(body===undefined ? {} : {body:JSON.stringify(body)}),

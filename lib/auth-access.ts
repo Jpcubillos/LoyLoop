@@ -25,6 +25,11 @@ export function canAccessDashboard(pathname: string, role: BusinessRole | null) 
 }
 
 export const PLATFORM_APPROVALS = "/dashboard/solicitudes";
+export const PLATFORM_RECORDS = "/dashboard/cuentas";
+
+export function isPlatformWorkspace(pathname: string) {
+  return [PLATFORM_APPROVALS, PLATFORM_RECORDS].some((route) => pathname === route || pathname.startsWith(route + "/"));
+}
 
 export type WorkspaceSession = {
   active: boolean;
@@ -42,7 +47,7 @@ export function workspaceHome(session: WorkspaceSession) {
 
 export function canAccessWorkspace(pathname: string, session: WorkspaceSession) {
   if (!session.active || (session.mfa_required && !session.mfa_satisfied)) return false;
-  if (pathname === PLATFORM_APPROVALS || pathname.startsWith(PLATFORM_APPROVALS + "/")) {
+  if (isPlatformWorkspace(pathname)) {
     return session.is_platform_admin === true && session.mfa_satisfied === true;
   }
   if (pathname === "/dashboard" || pathname.startsWith("/dashboard/")) {

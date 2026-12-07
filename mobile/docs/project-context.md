@@ -172,3 +172,7 @@ Integrado job `security-scans` en CI (`.gitleaks.toml`, `npm audit --audit-level
 ## LL-12 — acceso por rol
 
 El panel distingue cliente, equipo del comercio y administrador de plataforma con la sesión de Django. La administración de solicitudes exige autorización de plataforma y MFA. El catálogo público omite la configuración de gestión y las sedes pausadas. Ver [LL-12](hus/LL-12.md) para las pruebas automatizadas y los recorridos manuales.
+
+## HUs MVP de Juan Pablo
+
+El monorepo incorpora administración de plataforma, QR firmado por sede, programa versionado de sellos, bloques orgánicos de Inicio, avisos en app y perfil básico. Las guías de LL-19, LL-27, LL-97, LL-115, LL-118, LL-121, LL-124, LL-127 y LL-252 enlazan las comprobaciones por criterio. Las migraciones 0021 a 0023 se verifican en PostgreSQL aislado antes del despliegue.

@@ -21,12 +21,22 @@ import {
 } from "@/components/ui/loyloop";
 import { artwork, palette as c } from "@/constants/loyloop";
 import { useResource } from "@/hooks/use-resource";
-import { signOut } from "@/lib/auth";
-import { getUserProfile, isDemo } from "@/lib/loyloop-data";
+import { getCurrentSession, signOut } from "@/lib/auth";
+import { getBusinesses, getUserProfile, isDemo } from "@/lib/loyloop-data";
+import { businessApi } from "@/lib/business-api";
+import { CommerceCard } from "@/components/CommerceCard";
 import { IconMedallion, PremiumIcon } from "@/components/PremiumIcon";
+async function loadMemberships() {
+  const businesses = await getBusinesses({ membership: "member" });
+  if (isDemo || !(await getCurrentSession())) return { businesses, stamps: [] };
+  const stamps = await businessApi<{id: string; businessId: string; currentStamps: number; requiredStamps: number; active: boolean}[]>("/v1/me/stamps/");
+  return { businesses, stamps: stamps.filter((card) => card.active) };
+}
 export default function PerfilScreen() {
   const params = useLocalSearchParams<{ panel?: string }>();
   const { data: profile, error, loading, reload } = useResource(getUserProfile);
+  const { data: session } = useResource(getCurrentSession);
+  const memberships = useResource(loadMemberships);
   const [panel, setPanel] = useState(params.panel || "");
   const [actionError, setActionError] = useState("");
   const { appearance, setAppearance } = useAppearance();
@@ -119,6 +129,21 @@ export default function PerfilScreen() {
           />
         </BrandCard>
       )}
+      <View style={{ gap: 12 }}>
+        <SectionHeader title="Tus comercios" />
+        <Feedback loading={memberships.loading} error={memberships.error} retry={memberships.reload} />
+        {memberships.data?.businesses.length === 0 && (
+          <Empty title="Aún no tienes comercios" description="Únete a un comercio para ver aquí tu progreso local." />
+        )}
+        {memberships.data?.businesses.map((business) => {
+          const cards = memberships.data?.stamps.filter((card) => card.businessId === business.id) ?? [];
+          return <View key={business.id} style={{ gap: 6 }}>
+            <CommerceCard business={business} variant="compact" />
+            <Txt size={12} color={c.muted}>{business.tier} ? {business.points} puntos acumulados</Txt>
+            {cards.map((card) => <Txt key={card.id} size={12} color={c.muted}>{card.currentStamps}/{card.requiredStamps} sellos</Txt>)}
+          </View>;
+        })}
+      </View>
       <View>
         <SectionHeader title="Mi cuenta" />
         <SettingRow
@@ -135,12 +160,12 @@ export default function PerfilScreen() {
         <SettingRow
           icon="log-out-outline"
           label={
-            profile?.authenticated || isDemo
+            session || isDemo
               ? "Cerrar sesión"
               : "Iniciar sesión"
           }
           onPress={() =>
-            profile?.authenticated ? setPanel("salir") : router.push("/login")
+            session ? setPanel("salir") : router.push("/login")
           }
         />
       </View>

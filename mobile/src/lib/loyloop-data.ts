@@ -285,7 +285,7 @@ function mapBusinessPage(result: DiscoveryData): BusinessSummary[] {
     };
   });
 }
-export async function joinBusiness(business: BusinessSummary) {
+export async function joinBusiness(business: BusinessSummary, joinCode?: string) {
   if (isDemo) {
     const joined: string[] = JSON.parse(
       (await AsyncStorage.getItem("loyloop.demo.memberships")) || "[]",
@@ -296,7 +296,7 @@ export async function joinBusiness(business: BusinessSummary) {
     );
     return;
   }
-  await businessApi(`/memberships/${business.id}/`, "POST", {});
+  await businessApi(`/v1/memberships/${business.id}/`, "POST", joinCode ? { joinCode } : {});
 }
 function demoDetail(b: BusinessSummary): BusinessDetail {
   const currentStamps = b.isMember ? (b.slug === "cafe-central" ? 7 : 4) : 0;
@@ -740,6 +740,10 @@ export async function getUserProfile(): Promise<UserProfile> {
     businessApi<{fullName:string;phone:string|null;email:string}>("/v1/me/profile/"),
     businessApi<{xp:number;level:string;nextLevel:string;nextXp:number;atMaxLevel:boolean}>("/v1/me/xp/"),
   ]);
+  if (typeof profile.fullName !== "string" || typeof global.level !== "string" ||
+      typeof global.nextLevel !== "string" || !Number.isFinite(global.xp) || !Number.isFinite(global.nextXp)) {
+    throw new Error("No pudimos cargar los datos de tu perfil. Intenta nuevamente.");
+  }
   return {
     name: profile.fullName,
     email: user?.email || "",

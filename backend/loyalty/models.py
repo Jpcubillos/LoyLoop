@@ -27,9 +27,11 @@ class Business(models.Model):
     inactive_days = models.IntegerField(default=180, db_default=180)
     mfa_required = models.BooleanField(default=False, db_default=False)
     is_published = models.BooleanField(default=True, db_default=True)
+    platform_suspended = models.BooleanField(default=False, db_default=False)
     timezone = models.CharField(max_length=64, default='America/Bogota', db_default='America/Bogota')
     opening_hours = models.JSONField(default=dict, db_default={})
     local_tier_rules = models.JSONField(default=list, db_default=[])
+    stamp_program_rules = models.JSONField(default=list, db_default=[])
     owner_user = models.ForeignKey('SupabaseAuthUser', on_delete=models.SET_NULL, db_column='owner_user_id', null=True, blank=True)
     created_at = models.DateTimeField(default=dj_timezone.now, db_default=TransactionNow())
     class Meta:
@@ -85,6 +87,7 @@ class CustomerProfile(models.Model):
     phone = models.TextField(null=True, blank=True, unique=True)
     email = models.TextField(null=True, blank=True, unique=True)
     wallet_address = models.TextField(null=True, blank=True, unique=True)
+    in_app_notices = models.BooleanField(default=True, db_default=True)
     created_at = models.DateTimeField(default=dj_timezone.now, db_default=TransactionNow())
     class Meta:
         db_table = 'customer_profiles'
@@ -313,6 +316,7 @@ class StampCard(models.Model):
     reward_name = models.TextField()
     current_stamps = models.IntegerField(default=0, db_default=0)
     required_stamps = models.IntegerField(default=10, db_default=10)
+    program_snapshot = models.JSONField(default=dict, db_default={})
     active = models.BooleanField(default=True, db_default=True)
     updated_at = models.DateTimeField(default=dj_timezone.now, db_default=TransactionNow())
     class Meta:
@@ -464,6 +468,7 @@ class StampCompletion(models.Model):
     card = models.ForeignKey('StampCard', on_delete=models.CASCADE)
     claim = models.OneToOneField('ClaimRequest', on_delete=models.CASCADE)
     cycle_number = models.PositiveIntegerField()
+    program_snapshot = models.JSONField(default=dict, db_default={})
     confirmed_by = models.UUIDField()
     created_at = models.DateTimeField(default=dj_timezone.now, db_default=TransactionNow())
 

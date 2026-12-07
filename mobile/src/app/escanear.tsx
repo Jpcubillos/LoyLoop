@@ -12,7 +12,7 @@ import {
   ui,
 } from "@/components/ui/loyloop";
 import { palette as c } from "@/constants/loyloop";
-import { parseCommerceQr } from "@/lib/loyalty-rules";
+import { parseCommerceJoinQr } from "@/lib/loyalty-rules";
 import { getBusinessDetail } from "@/lib/loyloop-data";
 export default function EscanearScreen() {
   const [permission, requestPermission] = useCameraPermissions();
@@ -24,16 +24,16 @@ export default function EscanearScreen() {
     if (locked.current) return;
     locked.current = true;
     setError("");
-    const slug = parseCommerceQr(value);
-    if (!slug) {
+    const destination = parseCommerceJoinQr(value);
+    if (!destination) {
       setError("Este QR no corresponde a un comercio de LoyLoop.");
       locked.current = false;
       return;
     }
     setBusy(true);
     try {
-      await getBusinessDetail(slug);
-      router.replace(`/comercio/${slug}`);
+      await getBusinessDetail(destination.slug);
+      router.replace({ pathname: "/comercio/[slug]", params: destination });
     } catch (err) {
       setError(
         err instanceof Error ? err.message : "No encontramos el comercio.",

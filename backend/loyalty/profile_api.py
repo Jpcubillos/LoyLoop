@@ -1,6 +1,7 @@
 """Authenticated bridge for the existing Supabase account-closure contract."""
 import json
 from django.db import connection, transaction, DatabaseError
+from django.utils import timezone
 from rest_framework.exceptions import APIException, PermissionDenied
 from rest_framework.response import Response
 from .api import AuthenticatedView, ensure_customer
@@ -13,6 +14,13 @@ from django.db.migrations.recorder import MigrationRecorder
 class ProfileUnavailable(APIException):
     status_code=503
     default_detail='El servicio de perfil no esta disponible. Intentalo mas tarde.'
+
+
+def require_recent_password(principal):
+    now = int(timezone.now().timestamp())
+    when = getattr(principal, 'password_verified_at', 0)
+    if not 0 <= now - when <= 300:
+        raise PermissionDenied('Verifica tu contraseña antes de cerrar esta cuenta.')
 
 
 def account_operation(principal, delete=False):
@@ -49,6 +57,7 @@ class AccountDeletionCheckView(AuthenticatedView):
 class AccountView(AuthenticatedView):
     def delete(self,request):
         strict(request.data,[])
+        require_recent_password(request.user)
         account_operation(request.user,delete=True)
         return Response(status=204)
 

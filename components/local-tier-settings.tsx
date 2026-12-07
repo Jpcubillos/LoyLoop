@@ -29,6 +29,14 @@ export function LocalTierSettings({businessId}:{businessId:string}) {
   return <details className="mt-4 rounded-lg border border-line bg-white p-4"><summary className="cursor-pointer font-bold">Configurar niveles locales</summary>
     <p className="mt-2 text-sm text-muted">Versión {policy?.version??"—"}. Cambiar umbrales no modifica puntos ni canjes históricos.</p>
     {policy?<form onSubmit={save} className="mt-3 grid gap-3 sm:grid-cols-3">{["Frecuente","Distinguido","VIP"].map((level,i)=><label key={level} className="grid gap-1 text-sm font-bold">{level}<input type="number" required min={1} max={2147483647} step={1} disabled={busy} value={values[i]??""} onChange={e=>setValues(old=>old.map((v,j)=>i===j?e.target.value:v))} className="rounded-lg border border-line px-3 py-2 font-normal"/></label>)}<button type="submit" className="btn-primary" disabled={busy}>{busy?"Guardando…":"Guardar nueva versión"}</button></form>:<button type="button" className="btn-secondary mt-2" onClick={load}>Reintentar</button>}
+    {values.length === 3 && values.every((value, i) =>
+      /^[1-9][0-9]*$/.test(value) && (i === 0 || Number(value) > Number(values[i - 1]))) && (
+      <ul className="mt-3 space-y-1 text-sm text-muted" aria-label="Vista previa de niveles">
+        {values.map((value, i) => <li key={i}>{Number(value) - 1} → {value} puntos: {
+          ["Miembro → Frecuente", "Frecuente → Distinguido", "Distinguido → VIP"][i]
+        }</li>)}
+      </ul>
+    )}
     {message&&<p role="status" className="mt-2 text-sm">{message}</p>}
   </details>;
 }

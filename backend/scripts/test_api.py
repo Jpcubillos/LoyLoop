@@ -244,6 +244,10 @@ def main():
     assert client.post('/api/customer-identity/',{},format='json').status_code==200
     assert client.delete('/api/account/',{'id':str(actors['owner'].id)},format='json').status_code==400
     assert client.post('/api/account/deletion-check/',{},format='json').status_code==200
+    assert client.delete('/api/account/',format='json').status_code==403
+    from dataclasses import replace
+    from django.utils import timezone as account_clock
+    client.force_authenticate(replace(closer,password_verified_at=int(account_clock.now().timestamp())))
     assert client.delete('/api/account/',format='json').status_code==204
     assert not AppUser.objects.filter(auth_user_id=closer.id).exists()
     with connection.cursor() as cursor:

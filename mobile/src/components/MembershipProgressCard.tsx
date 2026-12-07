@@ -2,13 +2,15 @@ import { useState } from "react";
 import { Pressable, View } from "react-native";
 import { BusinessDetail, nextCommerceTier } from "@/lib/loyloop-data";
 import { StampCard } from "@/components/StampCard";
-import { Icon, Pill, Progress, Txt, ui } from "@/components/ui/loyloop";
+import { Button, Icon, Pill, Progress, Txt, ui } from "@/components/ui/loyloop";
 import { palette as c } from "@/constants/loyloop";
 import { IconMedallion } from "@/components/PremiumIcon";
 export function MembershipProgressCard({
   business,
+  onRedeem,
 }: {
   business: BusinessDetail;
+  onRedeem?: () => void;
 }) {
   const [expanded, setExpanded] = useState(false);
   return (
@@ -69,12 +71,17 @@ export function MembershipProgressCard({
         </Txt>
       </Pressable>
       {expanded && (
+        <>
         <StampCard
           businessName={business.name}
           currentStamps={business.currentStamps}
           requiredStamps={business.requiredStamps}
           reward={business.stampReward}
         />
+        {onRedeem && business.currentStamps >= business.requiredStamps && (
+          <Button title="Canjear la tarjeta" onPress={onRedeem} />
+        )}
+        </>
       )}
     </View>
   );

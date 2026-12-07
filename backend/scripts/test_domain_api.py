@@ -76,6 +76,54 @@ def main():
     business=Business.objects.create(slug='domain-fixture',name='Fixture',category='Test',owner_user_id=actors['owner'].id)
     other=Business.objects.create(slug='domain-other',name='Other',category='Test',owner_user_id=actors['other'].id)
 
+    # LL-27: administrative changes require platform MFA and audit every effective transition.
+    from loyalty.models import SecurityAuditEvent
+    admin = Principal(actors['other'].id, actors['other'].email, 'Platform', aal='aal2')
+    PlatformBusinessApprover.objects.create(user_id=admin.id)
+    operator = Client(HTTP_HOST='localhost')
+    operator.force_authenticate(actors['owner'])
+    assert operator.get('/api/v1/platform/records/?kind=business').status_code == 403
+    operator.force_authenticate(actors['other'])
+    assert operator.get('/api/v1/platform/records/?kind=business').status_code == 403
+    operator.force_authenticate(admin)
+    path = f'/api/v1/platform/records/business/{business.id}/'
+    assert operator.get('/api/v1/platform/records/?kind=business&q=Fixture').data[0]['id'] == str(business.id)
+    assert operator.patch(path, {'active':False}, format='json').status_code == 400
+    assert operator.patch(path, {'active':False,'reason':'security'}, format='json').status_code == 200
+    assert operator.patch(path, {'active':False,'reason':'security'}, format='json').status_code == 200
+    assert SecurityAuditEvent.objects.filter(event='platform_business_access',tenant_id=business.id).count() == 1
+    assert Client(HTTP_HOST='localhost').get('/api/discovery/domain-fixture/').status_code == 404
+    assert operator.patch(path, {'active':True,'reason':'resolved'}, format='json').status_code == 200
+    assert Client(HTTP_HOST='localhost').get('/api/discovery/domain-fixture/').status_code == 200
+    PlatformBusinessApprover.objects.filter(user_id=admin.id).delete()
+
+    # LL-118: a location QR is issued by authorized staff and preserves the original site once.
+    join_site = BusinessLocation.objects.create(business=business,name='Entrada',address='Calle de prueba')
+    operator.force_authenticate(actors['owner'])
+    qr_route = f'/api/v1/businesses/{business.id}/membership-qr/'
+    qr = operator.post(qr_route, {'locationId':str(join_site.id)}, format='json')
+    assert qr.status_code == 200, qr.data
+    assert qr.data['slug'] == business.slug
+    # Distinct malformed issuance attempts count, while a different principal retains its quota.
+    from django.core.cache import cache
+    from unittest.mock import patch
+    from loyalty.throttles import PrincipalScopedThrottle
+    cache.clear()
+    operator.force_authenticate(actors['customer'])
+    with patch.dict(PrincipalScopedThrottle.THROTTLE_RATES, {'loyloop_claim_issue':'2/min'}):
+        for _ in range(2):
+            assert operator.post('/api/v1/claims/', {}, format='json').status_code == 400
+        limited = operator.post('/api/v1/claims/', {}, format='json')
+        assert limited.status_code == 429 and limited['Retry-After']
+        operator.force_authenticate(actors['other'])
+        assert operator.post('/api/v1/claims/', {}, format='json').status_code == 400
+    cache.clear()
+
+    operator.force_authenticate(actors['customer'])
+    assert operator.post(qr_route, {'locationId':str(join_site.id)}, format='json').status_code == 403
+    assert operator.post(f'/api/v1/memberships/{other.id}/', {'joinCode':qr.data['joinCode']}, format='json').status_code == 400
+    assert operator.post(f'/api/v1/memberships/{business.id}/', {'joinCode':qr.data['joinCode'] + 'x'}, format='json').status_code == 400
+
     # Storage RLS applies owner identity and MFA to exact scoped object paths.
     from django.db import transaction
     with transaction.atomic(), connection.cursor() as cursor:
@@ -102,6 +150,23 @@ def main():
     AppUser.objects.create(auth_user_id=actors['customer'].id,email=actors['customer'].email,
         full_name='Customer',account_type='customer',customer=customer,active=True)
     membership=BusinessMembership.objects.create(business=business,customer=customer,points_balance=180)
+    visitor = Principal(uuid4(), 'qr-visitor@example.invalid', 'QR Visitor')
+    with connection.cursor() as cursor:
+        cursor.execute('INSERT INTO auth.users(id) VALUES(%s)',[visitor.id])
+    operator.force_authenticate(visitor)
+    join_route = f'/api/v1/memberships/{business.id}/'
+    assert operator.post(join_route, {'joinCode':qr.data['joinCode']}, format='json').status_code == 201
+    assert operator.post(join_route, {'joinCode':qr.data['joinCode']}, format='json').status_code == 200
+    visitor_customer = CustomerIdentity.objects.get(auth_user_id=visitor.id).customer
+    assert LoyaltyEvent.objects.get(customer=visitor_customer,event_type='join').metadata['location']['id'] == str(join_site.id)
+    inbox = '/api/v1/me/notices/'
+    items = operator.get(inbox).data['items']
+    assert len(items) == 1 and items[0]['title'] == 'Te uniste al comercio'
+    assert operator.patch(inbox, {'enabled':False}, format='json').status_code == 200
+    assert operator.get(inbox).data == {'enabled':False,'items':[]}
+    assert operator.patch(inbox, {'enabled':True}, format='json').status_code == 200
+    assert operator.get(inbox).data['items'] == items
+    visitor_customer.delete()
     card=StampCard.objects.create(business=business,customer=customer,reward_name='Cafe gratis con 10 sellos',required_stamps=3)
     client=Client(HTTP_HOST='localhost')
 
@@ -239,6 +304,13 @@ def main():
     assert ActivityReceipt.objects.filter(business=business).count()==2
     assert LoyaltyEvent.objects.filter(business=business,customer=customer,event_type='purchase').count()==2
 
+    client.force_authenticate(actors['owner'])
+    program_route = f'/api/v1/businesses/{business.id}/stamp-program/'
+    assert client.put(program_route,{'expectedVersion':1,'requiredStamps':4,'rewardName':'Premio de prueba'},format='json').status_code == 200
+    assert client.put(program_route,{'expectedVersion':1,'requiredStamps':4,'rewardName':'Premio de prueba'},format='json').status_code == 409
+    card.refresh_from_db()
+    assert card.required_stamps == 3
+
     # Third stamp and a redemption: exactly one completed cycle, no points spent.
     assert client.post(activity_url,{**data,'pointsAwarded':1},format='json',
                        HTTP_IDEMPOTENCY_KEY='receipt-test-003').status_code==201
@@ -271,7 +343,11 @@ def main():
     assert client.post(preview_route,{'code':claim.data['manualCode']},format='json').status_code==409
     membership.refresh_from_db();card.refresh_from_db()
     assert membership.points_balance==195 and card.current_stamps==0
-    assert StampCompletion.objects.filter(card=card).count()==1
+    completed = StampCompletion.objects.get(card=card)
+    assert completed.program_snapshot['requiredStamps'] == 3 and card.required_stamps == 4
+    assert card.program_snapshot['rewardName'] == 'Premio de prueba'
+    Business.objects.filter(pk=business.pk).update(stamp_program_rules=[])
+    StampCard.objects.filter(pk=card.pk).update(program_snapshot={}, required_stamps=3)
     client.force_authenticate(actors['customer'])
     fresh = client.post('/api/v1/claims/', {'actionType':'stamp_add', 'businessSlug':business.slug, 'payload':{}},
                         format='json', HTTP_IDEMPOTENCY_KEY='claim-preview-no-card')
@@ -1082,6 +1158,10 @@ def main():
         cursor.execute('UPDATE auth.users SET email=%s,email_confirmed_at=now() WHERE id=%s',
                        [actors['customer'].email,actors['customer'].id])
     client.force_authenticate(actors['customer'])
+    assert client.delete('/api/v1/me/account/',format='json').status_code==403
+    from dataclasses import replace
+    from django.utils import timezone as account_clock
+    client.force_authenticate(replace(actors['customer'],password_verified_at=int(account_clock.now().timestamp())))
     assert client.delete('/api/v1/me/account/',format='json').status_code==204
     assert ActivityReceipt.objects.filter(customer_id=customer.id).count()==0
     assert MissionContribution.objects.filter(customer_id=customer.id).count()==0

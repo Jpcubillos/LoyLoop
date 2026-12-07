@@ -15,6 +15,14 @@ if (fs.existsSync(target)) {
 }
 const rules = moduleRef.exports;
 
+test("LL-118 parses site QR without changing legacy links", () => {
+  const token = "site_token_that_is_long_enough:abc.def";
+  assert.equal(rules.parseCommerceJoinQr("cafe-central").slug, "cafe-central");
+  assert.equal(rules.parseCommerceJoinQr(`https://loyloop.app/comercio/cafe-central?join=${token}`).joinCode, token);
+  assert.equal(rules.parseCommerceJoinQr(`https://loyloop.app/comercio/cafe-central?join=${token}&join=${token}`), null);
+  assert.equal(rules.parseCommerceJoinQr(`https://other.invalid/comercio/cafe-central?join=${token}`), null);
+});
+
 test("only completed conditions unlock member rewards; fidelity points are not spent", () => {
   assert.equal(typeof rules.canClaimOffer, "function");
   const offer = { kind: "reward", requiredPoints: 250, requiredStamps: 0 };

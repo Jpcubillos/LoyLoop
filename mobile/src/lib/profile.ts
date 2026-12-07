@@ -1,6 +1,7 @@
 import { businessApi } from "./business-api";
 import AsyncStorage from "@react-native-async-storage/async-storage";
-import { supabase } from "@/lib/supabase";
+import { createBusinessApi } from "./business-api-client";
+import { recoveryAuth, supabase } from "@/lib/supabase";
 import { isDemo } from "@/lib/loyloop-data";
 export type ProfileField = "name" | "phone" | "birthDate" | "avatar";
 export async function updateProfile(field: ProfileField, value: string) {
@@ -67,17 +68,25 @@ export async function uploadAvatar(base64: string) {
   });
   await updateProfile("avatar", url);
 }
-export async function deleteAccount() {
-  if (isDemo)
-    throw new Error("La cuenta de demostración no se puede eliminar.");
-  const {
-    data: { session },
-  } = await supabase.auth.getSession();
-  if (!session) throw new Error("Inicia sesión para eliminar tu cuenta.");
-  await businessApi("/account/deletion-check/", "POST", {});
-  if (session.user.user_metadata.avatar_url) {
-    await businessApi("/v1/me/avatar/", "DELETE");
+export async function deleteAccount(password: string) {
+  if (isDemo) throw new Error("La cuenta de demostración no se puede eliminar.");
+  const { data: { session } } = await supabase.auth.getSession();
+  const email = session?.user.email;
+  if (!session || !email) throw new Error("Inicia sesión para eliminar tu cuenta.");
+  if (!password) throw new Error("Ingresa tu contraseña actual.");
+  await businessApi("/v1/auth/guard/", "POST", { action: "login", email });
+  const { data, error } = await recoveryAuth.signInWithPassword({ email, password });
+  const verified = data.session;
+  try {
+    if (error || !verified || verified.user.id !== session.user.id) {
+      throw new Error("No pudimos verificar tu contraseña.");
+    }
+    const request = createBusinessApi(process.env.EXPO_PUBLIC_LOYLOOP_API_URL || "", async () => verified.access_token);
+    await request("/v1/me/account/deletion-check/", "POST", {});
+    if (session.user.user_metadata.avatar_url) await request("/v1/me/avatar/", "DELETE");
+    await request("/v1/me/account/", "DELETE");
+    await supabase.auth.signOut({ scope: "local" });
+  } finally {
+    if (verified) await recoveryAuth.signOut({ scope: "local" }).catch(() => {});
   }
-  await businessApi("/account/", "DELETE");
-  await supabase.auth.signOut({ scope: "local" });
 }

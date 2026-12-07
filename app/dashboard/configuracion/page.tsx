@@ -1,3 +1,5 @@
+import { StampProgramSettings } from "@/components/stamp-program-settings";
+import { LocalTierSettings } from "@/components/local-tier-settings";
 import { CreditCard, Save, ShieldCheck, Sparkles, Wallet } from "lucide-react";
 import { backendRequest, dashboardBusiness } from "@/lib/backend/server";
 import { BusinessSettingsPanel } from "@/components/business-settings-panel";
@@ -17,6 +19,9 @@ export default async function ConfiguracionPage() {
   const locations = await backendRequest<{id:string;name:string;active:boolean}[]>(`/v1/businesses/${selected.id}/locations/`);
   const businessSettings = await getBusinessSettings();
   const business = await getCafeCentral();
+  const stampProgram = await backendRequest<{version:number; requiredStamps:number; rewardName:string}>(
+    `/v1/businesses/${selected.id}/stamp-program/`,
+  );
   const awardRules = await getBusinessAwardRules();
   const securityPolicy = await getBusinessSecurityPolicy();
 
@@ -32,6 +37,8 @@ export default async function ConfiguracionPage() {
       <div className="grid gap-6 xl:grid-cols-[1fr_390px]">
         <div className="grid gap-6">
           {business ? <BusinessSettingsPanel business={business} /> : null}
+          <LocalTierSettings businessId={selected.id} />
+          <StampProgramSettings businessId={selected.id} initial={stampProgram} />
 
           <form action={updateBusinessAwardRules} className="rounded-lg border border-line bg-white p-5">
             <div className="mb-4 flex items-center justify-between">

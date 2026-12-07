@@ -80,6 +80,7 @@ REST_FRAMEWORK = {
     "DEFAULT_RENDERER_CLASSES": ["rest_framework.renderers.JSONRenderer"],
     "DEFAULT_THROTTLE_RATES": {
         "loyloop_identity": "10/min",
+        "loyloop_claim_issue": "30/min",
         "loyloop_validation": "60/min",
         "loyloop_session_revoke": "30/min",
         "loyloop_auth_guard": "10/min",

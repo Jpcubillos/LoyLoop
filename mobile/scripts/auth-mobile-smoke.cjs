@@ -20,6 +20,7 @@ async function main() {
   let loginValid = false;
   let passwordUpdates = 0;
   let recoveryRevocations = 0;
+  let xpUnavailable = false;
   const guardedActions = new Set();
   const user = {
     id: "00000000-0000-0000-0000-000000000001",
@@ -58,6 +59,14 @@ async function main() {
     } else {
       assert.equal(request.headers().authorization, `Bearer ${session.access_token}`);
       if (path === "/api/customer-identity/") body = { customer_id: user.id };
+      if (path === "/api/v1/me/profile/") body = { fullName: "Cliente de prueba", phone: null, email: user.email };
+      if (path === "/api/v1/me/xp/" && xpUnavailable) {
+        return route.fulfill({status: 503, headers: {"access-control-allow-origin": "*"}, json: {}});
+      }
+      if (path === "/api/v1/me/xp/") body = { xp: 20, level: "Bronce", nextLevel: "Plata", nextXp: 1000, atMaxLevel: false };
+      if (path === "/api/v1/me/memberships/") body = [];
+      if (path === "/api/v1/me/stamps/") body = [];
+      if (path === "/api/v1/me/notices/") body = { enabled: true, items: [] };
       if (path === "/api/v1/session/revoke/" && request.postDataJSON().reason === "recovery") {
         assert.deepEqual(request.postDataJSON(), { scope: "global", reason: "recovery" });
         recoveryRevocations++;
@@ -179,7 +188,7 @@ async function main() {
       .getByRole("button", { name: "Confirmar y entrar", exact: true })
       .click();
     await page.waitForURL((url) => url.pathname === "/", { timeout: 30000 });
-    await page.goto("http://localhost:8091/login", {
+    await page.goto(testUrl, {
       waitUntil: "networkidle",
     });
     await page
@@ -252,16 +261,19 @@ async function main() {
     await page.getByLabel("Contraseña", { exact: true }).fill("newpassword123");
     await page.getByRole("button", { name: "Entrar", exact: true }).click();
     await page.waitForURL((url) => url.pathname === "/");
-    await page.goto("http://localhost:8091/perfil", {
+    await page.goto(new URL("/perfil", testUrl).href, {
       waitUntil: "networkidle",
     });
+    xpUnavailable = true;
+    await page.reload({ waitUntil: "networkidle" });
+    await page.getByText("No pudimos completar la accion. Intenta mas tarde.", { exact: true }).waitFor();
     await page.getByRole("button", { name: /Cerrar sesión/ }).click();
     await page
       .getByRole("button", { name: "Cerrar sesión", exact: true })
       .last()
       .click();
     await page.waitForURL((url) => url.pathname === "/login");
-    await page.goto("http://localhost:8091/perfil", {
+    await page.goto(new URL("/perfil", testUrl).href, {
       waitUntil: "networkidle",
     });
     await page.getByRole("button", { name: /Iniciar sesión/ }).waitFor();
