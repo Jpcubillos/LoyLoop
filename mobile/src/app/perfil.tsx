@@ -27,8 +27,9 @@ import { businessApi } from "@/lib/business-api";
 import { CommerceCard } from "@/components/CommerceCard";
 import { IconMedallion, PremiumIcon } from "@/components/PremiumIcon";
 async function loadMemberships() {
+  if (!isDemo && !(await getCurrentSession())) return { businesses: [], stamps: [] };
   const businesses = await getBusinesses({ membership: "member" });
-  if (isDemo || !(await getCurrentSession())) return { businesses, stamps: [] };
+  if (isDemo) return { businesses, stamps: [] };
   const stamps = await businessApi<{id: string; businessId: string; currentStamps: number; requiredStamps: number; active: boolean}[]>("/v1/me/stamps/");
   return { businesses, stamps: stamps.filter((card) => card.active) };
 }

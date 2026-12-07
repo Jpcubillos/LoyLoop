@@ -36,12 +36,14 @@ async function loadNotices(): Promise<Inbox | null> {
   }
   return result;
 }
-const membershipsLoader = () => getBusinesses({ membership: "member" });
+const hasMemberSession = async () => isDemo || Boolean(await getCurrentSession());
+const membershipsLoader = async () => await hasMemberSession() ? getBusinesses({ membership: "member" }) : [];
+const offersLoader = async () => await hasMemberSession() ? getRewards() : [];
 export default function HomeScreen() {
   const catalog = useResource(catalogLoader);
   const memberships = useResource(membershipsLoader);
   const profile = useResource(getUserProfile);
-  const offers = useResource(getRewards);
+  const offers = useResource(offersLoader);
   const inbox = useResource(loadNotices);
   const [notice, setNotice] = useState(false);
   const [savingNotices, setSavingNotices] = useState(false);
