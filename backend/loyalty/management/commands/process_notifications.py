@@ -1,10 +1,10 @@
-﻿import os
 from time import sleep, time
 
 from django.core.management.base import BaseCommand
 from django.db import close_old_connections, connection
 from django.utils import timezone
 
+from loyalty.expo_push import is_configured
 from loyalty.models import PushDelivery
 from loyalty.push_services import EXPIRATION, step
 
@@ -21,7 +21,7 @@ class Command(BaseCommand):
             with connection.cursor() as cursor:
                 cursor.execute('DELETE FROM public.api_rate_windows WHERE expires_at < %s', [int(time())])
             PushDelivery.objects.filter(created_at__lt=timezone.now() - EXPIRATION).delete()
-            if os.environ.get('LOYLOOP_EXPO_PUSH_ACCESS_TOKEN'):
+            if is_configured():
                 for _ in range(100):
                     if not step():
                         break

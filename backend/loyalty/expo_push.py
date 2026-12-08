@@ -1,4 +1,4 @@
-﻿"""Expo transport. Messages are deliberately generic and contain no customer data."""
+"""Expo transport. Messages are deliberately generic and contain no customer data."""
 import json
 import os
 from urllib.error import HTTPError, URLError
@@ -31,16 +31,18 @@ def classify(ticket):
 
 
 def is_configured():
-    return bool(os.environ.get('LOYLOOP_EXPO_PUSH_ACCESS_TOKEN', '').strip())
+    return (bool(os.environ.get('LOYLOOP_EXPO_PUSH_ACCESS_TOKEN', '').strip()) or
+            os.environ.get('LOYLOOP_EXPO_PUSH_STANDARD_ENABLED', '').lower() == 'true')
 
 
 def post(url, payload):
-    token = os.environ.get('LOYLOOP_EXPO_PUSH_ACCESS_TOKEN', '')
-    if not token:
+    if not is_configured():
         return None
-    request = Request(url, data=json.dumps(payload).encode(), headers={
-        'Authorization': 'Bearer ' + token, 'Content-Type': 'application/json',
-    })
+    token = os.environ.get('LOYLOOP_EXPO_PUSH_ACCESS_TOKEN', '').strip()
+    headers = {'Content-Type': 'application/json'}
+    if token:
+        headers['Authorization'] = 'Bearer ' + token
+    request = Request(url, data=json.dumps(payload).encode(), headers=headers)
     try:
         with build_opener(NoRedirect).open(request, timeout=6) as response:
             return json.loads(response.read(65536))
