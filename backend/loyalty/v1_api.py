@@ -34,7 +34,7 @@ from .location_validators import (
 from .models import (ActivityReceipt, Business, BusinessLocation, BusinessMembership,
     BusinessPlanAssignment, CustomerMission, CustomerProfile, IdentityChallenge,
     LoyaltyEvent, MissionCompletion, PlatformBusinessApprover, StampCard,
-    StampCompletion, BusinessAwardRule)
+    StampCompletion, BusinessAwardRule, PushSubscription)
 
 
 class DomainView(AuthenticatedView):
@@ -756,6 +756,44 @@ class MyNoticesView(DomainView):
         customer.in_app_notices = form.validated_data['enabled']
         customer.save(update_fields=['in_app_notices'])
         return Response({'enabled': customer.in_app_notices})
+
+
+class PushConsentInput(serializers.Serializer):
+    token = serializers.RegexField(r'^(?:ExpoPushToken|ExponentPushToken)\[[A-Za-z0-9_-]{8,100}\]$', max_length=128)
+
+
+class MyPushConsentView(DomainView):
+    def get(self, request):
+        from .expo_push import is_configured
+        customer = customer_for(request.user)
+        session_id = getattr(request.user, 'session_id', None)
+        enabled = bool(session_id and PushSubscription.objects.filter(customer=customer, session_id=session_id).exists())
+        return Response({'enabled': enabled, 'available': is_configured()})
+
+    def post(self, request):
+        from rest_framework.exceptions import APIException
+        from .expo_push import is_configured
+        from .push_services import register_device
+        customer = customer_for(request.user)
+        if not is_configured():
+            problem = APIException('Los avisos push no están disponibles por ahora.')
+            problem.status_code = 503
+            raise problem
+        if not getattr(request.user, 'session_id', None):
+            invalid('Inicia sesión de nuevo para activar los avisos push.')
+        strict(request.data, PushConsentInput().fields)
+        form = PushConsentInput(data=request.data)
+        form.is_valid(raise_exception=True)
+        register_device(customer, request.user, form.validated_data['token'])
+        return Response({'enabled': True})
+
+    def delete(self, request):
+        customer = customer_for(request.user)
+        strict(request.data, [])
+        session_id = getattr(request.user, 'session_id', None)
+        if session_id:
+            PushSubscription.objects.filter(customer=customer, session_id=session_id).delete()
+        return Response(status=204)
 
 
 class MyStampCardsView(DomainView):

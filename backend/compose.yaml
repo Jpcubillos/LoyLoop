@@ -1,7 +1,7 @@
 name: loyloop-django
 
 services:
-  api:
+  api: &runtime
     platform: linux/amd64
     image: loyloop-django:local
     build:
@@ -41,6 +41,14 @@ services:
       options:
         max-size: 5m
         max-file: '3'
+  notices:
+    <<: *runtime
+    command: [python, manage.py, process_notifications]
+    healthcheck:
+      disable: true
+    depends_on:
+      api:
+        condition: service_healthy
   proxy:
     image: caddy:2-alpine@sha256:fc9cbc100585871d18d4e451cca7021785c90a7006087427ae5ceb3e4efe6424
     platform: linux/amd64

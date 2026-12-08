@@ -600,3 +600,43 @@ class SecurityAuditEvent(models.Model):
     class Meta:
         db_table = 'security_audit_events'
         indexes = [models.Index(fields=['tenant_id', 'created_at'], name='security_audit_tenant_ts_idx')]
+
+class PushSubscription(models.Model):
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    customer = models.ForeignKey(CustomerProfile, on_delete=models.CASCADE)
+    auth_user_id = models.UUIDField()
+    session_id = models.UUIDField(db_index=True)
+    token = models.CharField(max_length=128, unique=True)
+    created_at = models.DateTimeField(default=dj_timezone.now)
+
+    class Meta:
+        db_table = 'push_subscriptions'
+
+
+class PushDelivery(models.Model):
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    subscription = models.ForeignKey(PushSubscription, on_delete=models.CASCADE)
+    event = models.ForeignKey(LoyaltyEvent, on_delete=models.CASCADE)
+    status = models.CharField(max_length=16, default='queued')
+    available_at = models.DateTimeField(default=dj_timezone.now)
+    created_at = models.DateTimeField(default=dj_timezone.now)
+    receipt_id = models.CharField(max_length=100, blank=True, default='')
+
+    class Meta:
+        db_table = 'push_deliveries'
+        constraints = [models.UniqueConstraint(fields=['subscription', 'event'], name='push_delivery_event_device_uk')]
+        indexes = [models.Index(fields=['status', 'available_at'], name='push_delivery_pending_idx')]
+
+
+class ClosedAccountActivity(models.Model):
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    business_id = models.UUIDField()
+    month = models.DateField()
+    activity = models.CharField(max_length=40)
+    count = models.PositiveBigIntegerField()
+    points_delta = models.BigIntegerField()
+    credit_delta_cents = models.BigIntegerField()
+
+    class Meta:
+        db_table = 'closed_account_activity'
+        constraints = [models.UniqueConstraint(fields=['business_id', 'month', 'activity'], name='closed_account_activity_group_uk')]

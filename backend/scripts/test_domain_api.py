@@ -76,6 +76,28 @@ def main():
     business=Business.objects.create(slug='domain-fixture',name='Fixture',category='Test',owner_user_id=actors['owner'].id)
     other=Business.objects.create(slug='domain-other',name='Other',category='Test',owner_user_id=actors['other'].id)
 
+    # LL-97: separate database connections share the same atomic quota.
+    from loyalty.rate_windows import take_slot
+    from time import time
+    minute = int(time()) // 60 * 60
+    bucket = uuid4().hex
+    def independent_slot(_):
+        try:
+            with connection.cursor() as cursor:
+                cursor.execute('SET ROLE loyloop_backend')
+            return take_slot(connection, bucket, minute, minute + 60, 3)
+        finally:
+            with connection.cursor() as cursor:
+                cursor.execute('RESET ROLE')
+            connections.close_all()
+
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        assert sum(pool.map(independent_slot, range(12))) == 3
+    with connection.cursor() as cursor:
+        for role in ('anon', 'authenticated'):
+            for table in ('api_rate_windows', 'push_subscriptions', 'push_deliveries', 'closed_account_activity'):
+                cursor.execute('SELECT has_table_privilege(%s,%s,%s)', [role, 'public.' + table, 'SELECT'])
+                assert cursor.fetchone() == (False,)
     # LL-27: administrative changes require platform MFA and audit every effective transition.
     from loyalty.models import SecurityAuditEvent
     admin = Principal(actors['other'].id, actors['other'].email, 'Platform', aal='aal2')
@@ -150,10 +172,25 @@ def main():
     AppUser.objects.create(auth_user_id=actors['customer'].id,email=actors['customer'].email,
         full_name='Customer',account_type='customer',customer=customer,active=True)
     membership=BusinessMembership.objects.create(business=business,customer=customer,points_balance=180)
-    visitor = Principal(uuid4(), 'qr-visitor@example.invalid', 'QR Visitor')
+    visitor = Principal(uuid4(), 'qr-visitor@example.invalid', 'QR Visitor', session_id=uuid4())
     with connection.cursor() as cursor:
         cursor.execute('INSERT INTO auth.users(id) VALUES(%s)',[visitor.id])
     operator.force_authenticate(visitor)
+    from loyalty.models import PushDelivery, PushSubscription
+    from loyalty.push_services import step
+    from loyalty.expo_push import SEND_URL, RECEIPTS_URL
+    from django.utils import timezone as delivery_clock
+
+    push_route = '/api/v1/me/notices/push/'
+    with patch.dict(os.environ, {'LOYLOOP_EXPO_PUSH_ACCESS_TOKEN': ''}):
+        assert operator.get(push_route).data == {'enabled': False, 'available': False}
+        assert operator.post(push_route, {'token': 'invalid'}, format='json').status_code == 503
+    with patch.dict(os.environ, {'LOYLOOP_EXPO_PUSH_ACCESS_TOKEN': 'isolated-provider-not-used'}):
+        assert operator.get(push_route).data == {'enabled': False, 'available': True}
+        assert operator.post(push_route, {'token': 'invalid'}, format='json').status_code == 400
+        subscription = {'token': 'ExpoPushToken[test_device_not_real]'}
+        assert operator.post(push_route, subscription, format='json').data == {'enabled': True}
+        assert operator.post(push_route, subscription, format='json').data == {'enabled': True}
     join_route = f'/api/v1/memberships/{business.id}/'
     assert operator.post(join_route, {'joinCode':qr.data['joinCode']}, format='json').status_code == 201
     assert operator.post(join_route, {'joinCode':qr.data['joinCode']}, format='json').status_code == 200
@@ -165,6 +202,25 @@ def main():
     assert operator.patch(inbox, {'enabled':False}, format='json').status_code == 200
     assert operator.get(inbox).data == {'enabled':False,'items':[]}
     assert operator.patch(inbox, {'enabled':True}, format='json').status_code == 200
+    assert operator.get(inbox).data['items'] == items
+    push_delivery = PushDelivery.objects.get(subscription__customer=visitor_customer)
+    deliveries = []
+    def provider(url, payload):
+        deliveries.append(url)
+        if url == SEND_URL:
+            assert payload['body'] == 'Tienes una novedad en la app.'
+            assert set(payload) == {'to', 'title', 'body', 'channelId', 'ttl'}
+            return {'data': {'status': 'ok', 'id': 'mock-receipt'}}
+        assert url == RECEIPTS_URL and payload == {'ids': ['mock-receipt']}
+        return {'data': {'mock-receipt': {'status': 'ok'}}}
+    assert step(provider) and not step(provider)
+    PushDelivery.objects.filter(pk=push_delivery.pk).update(available_at=delivery_clock.now())
+    assert step(provider) and not step(provider)
+    push_delivery.refresh_from_db()
+    assert deliveries == [SEND_URL, RECEIPTS_URL] and push_delivery.status == 'delivered'
+    assert operator.delete(push_route).status_code == 204
+    assert not PushSubscription.objects.filter(customer=visitor_customer).exists()
+    assert not PushDelivery.objects.filter(pk=push_delivery.pk).exists()
     assert operator.get(inbox).data['items'] == items
     visitor_customer.delete()
     card=StampCard.objects.create(business=business,customer=customer,reward_name='Cafe gratis con 10 sellos',required_stamps=3)
@@ -1162,7 +1218,36 @@ def main():
     from dataclasses import replace
     from django.utils import timezone as account_clock
     client.force_authenticate(replace(actors['customer'],password_verified_at=int(account_clock.now().timestamp())))
+    from loyalty.models import ClosedAccountActivity
+    from django.db.models import Sum, Count
+    expected = LoyaltyEvent.objects.filter(customer_id=customer.id).aggregate(
+        events=Count('pk'), points=Sum('points_delta'), credits=Sum('credit_delta_cents'),
+    )
     assert client.delete('/api/v1/me/account/',format='json').status_code==204
+    archived = ClosedAccountActivity.objects.aggregate(events=Sum('count'), points=Sum('points_delta'), credits=Sum('credit_delta_cents'))
+    assert archived == expected
+    assert not LoyaltyEvent.objects.filter(customer_id=customer.id).exists()
+    assert not PushSubscription.objects.filter(customer_id=customer.id).exists()
+    from datetime import timedelta
+    from io import StringIO
+    old = account_clock.now() - timedelta(days=10)
+    actor = actors['customer'].id
+    closure_record = SecurityAuditEvent.objects.get(event='customer_account_closed', actor_id=actor)
+    SecurityAuditEvent.objects.filter(pk=closure_record.pk).update(created_at=old)
+    old_event = SecurityAuditEvent.objects.create(event='test_audit', outcome='success', actor_id=actor, created_at=old)
+    active_event = SecurityAuditEvent.objects.create(event='test_audit', outcome='success',
+        actor_id=actors['owner'].id, created_at=old)
+    dry_run = StringIO()
+    call_command('anonymize_closed_account_audit', retention_days=5, stdout=dry_run)
+    assert 'Eligible rows: 2' in dry_run.getvalue()
+    old_event.refresh_from_db()
+    assert old_event.actor_id == actor
+    call_command('anonymize_closed_account_audit', retention_days=5, apply=True, stdout=StringIO())
+    old_event.refresh_from_db()
+    active_event.refresh_from_db()
+    assert old_event.actor_id is None and active_event.actor_id == actors['owner'].id
+
+
     assert ActivityReceipt.objects.filter(customer_id=customer.id).count()==0
     assert MissionContribution.objects.filter(customer_id=customer.id).count()==0
     assert MissionCompletion.objects.filter(customer_id=customer.id).count()==0

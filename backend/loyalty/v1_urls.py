@@ -3,7 +3,7 @@ from django.urls import path
 from .v1_api import (MyProfileView, MyXPView, BusinessCatalogView, BusinessLocationsView,
     BusinessPreviewView, BusinessLogoUploadView, BusinessLogoWriteView, MyAvatarView, MyMembershipsView,
     MerchantMembershipsView, MyPointsView, MyMissionsView, MerchantPointsView,
-    MyStampCardsView, MyNoticesView, MerchantStampCardsView, IdentityIssueView,
+    MyStampCardsView, MyNoticesView, MyPushConsentView, MerchantStampCardsView, IdentityIssueView,
     IdentityVerifyView, PlanCatalogView, BusinessPlanView, PlatformOverviewView,
     BusinessAwardRulesView, ReverseActivityView, BusinessTierRulesView, BusinessStampProgramView)
 from .api import SessionView, CustomerIdentityView, OffersView, OfferEligibilityPreviewView
@@ -25,6 +25,7 @@ urlpatterns=[
     path('me/missions/',MyMissionsView.as_view()),
     path('me/stamps/',MyStampCardsView.as_view()),
     path('me/notices/',MyNoticesView.as_view()),
+    path('me/notices/push/',MyPushConsentView.as_view()),
     path('me/identity/',CustomerIdentityView.as_view()),
     path('me/account/',AccountView.as_view()),
     path('me/account/deletion-check/',AccountDeletionCheckView.as_view()),

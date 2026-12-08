@@ -78,12 +78,14 @@ REST_FRAMEWORK = {
     "DEFAULT_AUTHENTICATION_CLASSES": [],
     "DEFAULT_PERMISSION_CLASSES": ["rest_framework.permissions.IsAuthenticated"],
     "DEFAULT_RENDERER_CLASSES": ["rest_framework.renderers.JSONRenderer"],
+    "NUM_PROXIES": 1 if env_bool("DJANGO_TRUST_PROXY_SSL_HEADER", False) else 0,
     "DEFAULT_THROTTLE_RATES": {
         "loyloop_identity": "10/min",
         "loyloop_claim_issue": "30/min",
         "loyloop_validation": "60/min",
         "loyloop_session_revoke": "30/min",
         "loyloop_auth_guard": "10/min",
+        "loyloop_auth_network": "60/min",
     },
 }
 CORS_ALLOW_ALL_ORIGINS = False

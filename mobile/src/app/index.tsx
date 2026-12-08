@@ -24,6 +24,7 @@ import { useResource } from "@/hooks/use-resource";
 import { getBusinesses, getRewards, getUserProfile, isDemo } from "@/lib/loyloop-data";
 import { getCurrentSession } from "@/lib/auth";
 import { businessApi } from "@/lib/business-api";
+import { disablePushNotices, enablePushNotices, nativePushAvailable } from "@/lib/push-notices";
 import { homeSections } from "@/lib/home-sections";
 const isV1 = process.env.EXPO_PUBLIC_LOYLOOP_PHASE === "v1";
 const catalogLoader = () => getBusinesses();
@@ -36,6 +37,10 @@ async function loadNotices(): Promise<Inbox | null> {
   }
   return result;
 }
+async function loadPushPreference() {
+  if (isDemo || !nativePushAvailable || !(await getCurrentSession())) return null;
+  return businessApi<{ enabled: boolean; available: boolean }>("/v1/me/notices/push/");
+}
 const hasMemberSession = async () => isDemo || Boolean(await getCurrentSession());
 const membershipsLoader = async () => await hasMemberSession() ? getBusinesses({ membership: "member" }) : [];
 const offersLoader = async () => await hasMemberSession() ? getRewards() : [];
@@ -45,6 +50,7 @@ export default function HomeScreen() {
   const profile = useResource(getUserProfile);
   const offers = useResource(offersLoader);
   const inbox = useResource(loadNotices);
+  const push = useResource(loadPushPreference);
   const [notice, setNotice] = useState(false);
   const [savingNotices, setSavingNotices] = useState(false);
   const [noticeError, setNoticeError] = useState("");
@@ -57,6 +63,20 @@ export default function HomeScreen() {
       await inbox.reload();
     } catch {
       setNoticeError("No pudimos actualizar tus preferencias.");
+    } finally {
+      setSavingNotices(false);
+    }
+  }
+  async function updatePush() {
+    if (!push.data || savingNotices) return;
+    setSavingNotices(true);
+    setNoticeError("");
+    try {
+      if (push.data.enabled) await disablePushNotices();
+      else await enablePushNotices();
+      await push.reload();
+    } catch (error) {
+      setNoticeError(error instanceof Error ? error.message : "No pudimos cambiar los avisos push.");
     } finally {
       setSavingNotices(false);
     }
@@ -227,6 +247,12 @@ export default function HomeScreen() {
           title={inbox.data.enabled ? "Desactivar avisos en la app" : "Activar avisos en la app"}
           variant="secondary" loading={savingNotices} onPress={updateNotices}
         />}
+        {!!push.error && <Feedback error={push.error} retry={push.reload} />}
+        {push.data && (push.data.enabled || push.data.available) && <>
+          <Txt size={12} color={c.muted}>Puedes activar avisos en este dispositivo. El buzón en la app seguirá disponible.</Txt>
+          <Button title={push.data.enabled ? "Desactivar avisos push" : "Activar avisos push"}
+            variant="secondary" loading={savingNotices} onPress={updatePush} />
+        </>}
       </Sheet>
     </Screen>
   );

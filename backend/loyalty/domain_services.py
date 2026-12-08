@@ -21,6 +21,7 @@ from rest_framework.exceptions import APIException, PermissionDenied
 
 from config.audit import record_event
 from config.telemetry import tenant
+from .push_services import enqueue_notice
 from .xp_policy import activity_xp, VERSION as XP_VERSION
 from .plan_policy import entitlement
 from .offer_policy import conditions_met, condition_reasons, snapshot as offer_terms
@@ -500,6 +501,7 @@ def record_confirmed_activity(*, business, membership_id, actor_id, reference,
         location=location, location_snapshot=location_snapshot)
     from .mission_services import apply_activity_to_basic_missions
     apply_activity_to_basic_missions(receipt)
+    enqueue_notice(event)
     audit_success(actor_id, business.id)
     return receipt, True
 
@@ -779,8 +781,9 @@ def confirm_claim(*, business, code, actor_id, location=None):
         membership.refresh_from_db(fields=['points_balance'])
         membership.tier = compute_member_tier(membership.points_balance, Business.objects.get(pk=business.pk))
         membership.save(update_fields=['tier'])
-    LoyaltyEvent.objects.create(business=business, customer=claim.customer, event_type=event,
+    notice_event = LoyaltyEvent.objects.create(business=business, customer=claim.customer, event_type=event,
                                 points_delta=points, metadata={**metadata, 'claim_id': str(claim.id), 'actor_id': str(actor_id), 'offer_snapshot': claim.offer_snapshot, **({'location_id': str(location.id)} if location else {})})
+    enqueue_notice(notice_event)
     claim.status = 'approved'
     claim.approved_at = timezone.now()
     if location:

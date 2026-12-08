@@ -12,6 +12,7 @@ from .throttles import PrincipalScopedThrottle
 
 from .access import business_for, account_for, staff_location
 from .plan_policy import entitlement
+from .push_services import enqueue_notice
 from .api import AuthenticatedView, ensure_customer
 from .domain_services import (invalid, strict, segment, eligible_campaign,
     eligible_reward, stamp_card, audit_success, issue_claim, claim_result, confirm_claim,
@@ -72,10 +73,11 @@ class MembershipView(AuthenticatedView):
             membership, created = BusinessMembership.objects.get_or_create(
                 customer=customer, business=business, defaults={'tier': 'Miembro'})
             if created:
-                LoyaltyEvent.objects.create(business=business, customer=customer,
+                event = LoyaltyEvent.objects.create(business=business, customer=customer,
                     event_type='join', metadata={'label': 'Inscripcion al comercio',
                         **({'location': {'id': str(location.id), 'name': location.name, 'address': location.address}} if location else {}),
                     })
+                enqueue_notice(event)
                 audited(request.user, business)
         return Response({'id': str(membership.id)}, status=201 if created else 200)
 
