@@ -49,6 +49,8 @@ def business_for(principal, business_id, roles):
     if role not in roles:
         record_event(event='access_denied', outcome='denied', actor_id=principal.id, tenant_id=business.id)
         raise PermissionDenied('No tienes permiso para esta accion en el comercio.')
+    if business.platform_suspended:
+        raise PermissionDenied('Este comercio está suspendido por la plataforma.')
     if getattr(business, 'mfa_required', False):
         require_mfa(principal, tenant_id=business.id)
     tenant.set(business.id)

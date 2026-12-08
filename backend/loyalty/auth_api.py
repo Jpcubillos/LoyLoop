@@ -12,8 +12,8 @@ from .access import business_for, require_mfa
 from .api import AuthenticatedView
 from .cutover import require_cutover
 from .domain_services import invalid, strict
-from .models import Business, RevokedSession, UserSessionCutoff
-from .throttles import PrincipalScopedThrottle, PublicAuthGuardThrottle
+from .models import Business, PushSubscription, RevokedSession, UserSessionCutoff
+from .throttles import PrincipalScopedThrottle, PublicAuthGuardThrottle, PublicAuthNetworkThrottle
 
 
 class SessionRevokeView(AuthenticatedView):
@@ -37,6 +37,7 @@ class SessionRevokeView(AuthenticatedView):
 
         with transaction.atomic():
             if scope == 'global':
+                PushSubscription.objects.filter(auth_user_id=request.user.id).delete()
                 UserSessionCutoff.objects.update_or_create(
                     auth_user_id=request.user.id,
                     defaults={'revoked_before': now, 'reason': reason, 'updated_at': now},
@@ -45,6 +46,7 @@ class SessionRevokeView(AuthenticatedView):
                 session_id = getattr(request.user, 'session_id', None)
                 if not session_id:
                     invalid('No se encontro un identificador de sesion valido.')
+                PushSubscription.objects.filter(auth_user_id=request.user.id, session_id=session_id).delete()
                 token_exp = getattr(request.user, 'token_exp', 0) or 0
                 expires_at = (
                     datetime.fromtimestamp(token_exp, tz=dt_timezone.utc)
@@ -106,7 +108,7 @@ class BusinessSecurityView(AuthenticatedView):
 class PublicAuthGuardView(APIView):
     authentication_classes = []
     permission_classes = [AllowAny]
-    throttle_classes = [PublicAuthGuardThrottle]
+    throttle_classes = [PublicAuthGuardThrottle, PublicAuthNetworkThrottle]
     throttle_scope = 'loyloop_auth_guard'
 
     def initial(self, request, *args, **kwargs):

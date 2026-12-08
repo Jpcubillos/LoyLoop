@@ -94,7 +94,7 @@ export default function PersonalInformationScreen() {
       } else if (panel === "delete") {
         if (value !== "ELIMINAR")
           throw new Error("Escribe ELIMINAR para confirmar.");
-        await deleteAccount();
+        await deleteAccount(current);
         setPanel("");
         router.replace("/login");
         return;
@@ -326,7 +326,7 @@ export default function PersonalInformationScreen() {
             {panel === "birthDate" && (
               <Txt color={c.muted}>Ingresa tu fecha en formato AAAA-MM-DD.</Txt>
             )}
-            {panel === "password" &&
+            {(panel === "password" || panel === "delete") &&
               field("Contraseña actual", current, setCurrent, true)}
             {verifying
               ? field("Código de verificación", code, setCode)

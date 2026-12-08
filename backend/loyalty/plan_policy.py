@@ -43,6 +43,8 @@ def catalog(raw=None):
 
 
 def entitlement(business, capability, *, count=None):
+    if business.platform_suspended:
+        raise PermissionDenied('Este comercio está suspendido por la plataforma.')
     from .models import BusinessPlanAssignment
     assignment = BusinessPlanAssignment.objects.filter(business=business).first()
     if not assignment:

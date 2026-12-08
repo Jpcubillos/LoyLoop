@@ -64,6 +64,9 @@ class TelemetryMiddleware:
                 'actor_id':actor,'tenant_id':safe_uuid(tenant.get())},separators=(',',':')))
             # Request-level durable audit captures validation failures and successes without code/body.
             critical = method in {'POST','PUT','PATCH','DELETE'} and any(key in route for key in ('businesses/','claim-requests/','claims/','identity/','memberships/','auth/guard/','session/revoke/'))
+            if status == 429:
+                logger.info(json.dumps({'event': 'rate_limit_denied', 'route': route, 'actor_id': actor,
+                                        'tenant_id': safe_uuid(tenant.get()), 'trace_id': trace_id}))
             if critical and actor:
                 from loyalty.audit_storage import persist_audit
                 persist_audit(event='critical_request',outcome='success' if status<400 else 'denied' if status<500 else 'failure',

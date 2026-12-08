@@ -52,6 +52,16 @@ export function parseCommerceQr(raw: string): string | null {
     return null;
   }
 }
+export function parseCommerceJoinQr(raw: string): { slug: string; joinCode?: string } | null {
+  const slug = parseCommerceQr(raw);
+  if (!slug) return null;
+  if (!raw.includes("?")) return { slug };
+  const codes = new URL(raw.trim()).searchParams.getAll("join");
+  if (!codes.length) return { slug };
+  if (codes.length !== 1 || !/^[A-Za-z0-9_.:-]{24,512}$/.test(codes[0])) return null;
+  return { slug, joinCode: codes[0] };
+}
+
 export function getClaimState(
   status: string,
   expiresAt: string,

@@ -21,6 +21,7 @@ from rest_framework.exceptions import APIException, PermissionDenied
 
 from config.audit import record_event
 from config.telemetry import tenant
+from .push_services import enqueue_notice
 from .xp_policy import activity_xp, VERSION as XP_VERSION
 from .plan_policy import entitlement
 from .offer_policy import conditions_met, condition_reasons, snapshot as offer_terms
@@ -265,15 +266,48 @@ def evaluate_offer_preview(*, business, kind, offer_id=None, draft=None, members
     invalid('Tipo de beneficio no valido para vista previa.')
 
 
+DEFAULT_STAMP_CARD_KEY = 'Cafe gratis con 10 sellos'
+
+
+def stamp_program(business):
+    history = business.stamp_program_rules
+    return history[-1] if history else {
+        'version': 1, 'requiredStamps': 10, 'rewardName': DEFAULT_STAMP_CARD_KEY, 'effectiveFrom': None,
+    }
+
+
+@transaction.atomic
+def set_stamp_program(business, actor_id, expected_version, required_stamps, reward_name):
+    locked = Business.objects.select_for_update().get(pk=business.pk)
+    current = stamp_program(locked)
+    if current['version'] != expected_version:
+        raise Conflict('La tarjeta cambió. Vuelve a cargar la regla.')
+    if (current['requiredStamps'], current['rewardName']) == (required_stamps, reward_name):
+        return current
+    updated = {
+        'version': current['version'] + 1, 'requiredStamps': required_stamps,
+        'rewardName': reward_name, 'effectiveFrom': timezone.now().isoformat(),
+    }
+    locked.stamp_program_rules = [*(locked.stamp_program_rules or [current]), updated]
+    locked.save(update_fields=['stamp_program_rules'])
+    audit_success(actor_id, locked.id)
+    return updated
+
+
+def stamp_cycle_terms(card):
+    return card.program_snapshot or {'version': 1, 'requiredStamps': card.required_stamps,
+                                     'rewardName': card.reward_name, 'effectiveFrom': None}
+
+
 def stamp_card(business, customer, create=False, *, lock=True, allow_missing=False):
-    # Legacy card naming/shape preserved until the dedicated stamp-program HU.
-    fields = dict(business=business, customer=customer, reward_name='Cafe gratis con 10 sellos')
+    # Keep the legacy natural key stable while snapshotting the displayed terms.
+    fields = dict(business=business, customer=customer, reward_name=DEFAULT_STAMP_CARD_KEY)
     queryset = StampCard.objects.select_for_update() if lock else StampCard.objects.all()
     card = queryset.filter(**fields).first()
-    if card is None and allow_missing:
-        return StampCard(**fields)
-    if card is None and create:
-        card = StampCard.objects.create(**fields)
+    if card is None and (allow_missing or create):
+        policy = stamp_program(business)
+        initial = {**fields, 'required_stamps': policy['requiredStamps'], 'program_snapshot': policy}
+        card = StampCard.objects.create(**initial) if create else StampCard(**initial)
     if not card or not card.active:
         invalid('No tienes una tarjeta de sellos activa.')
     return card
@@ -376,6 +410,9 @@ def record_confirmed_activity(*, business, membership_id, actor_id, reference,
         cursor.execute('SELECT pg_advisory_xact_lock(hashtextextended(%s, 73))',
                        [str(business.pk) + ':' + reference])
     existing = ActivityReceipt.objects.filter(business=business, reference=reference).first()
+    if not existing:
+        # Use the locked business when selecting current award and stamp terms.
+        business = Business.objects.select_for_update().get(pk=business.pk)
     active_rule = get_active_award_rule(business)
     rule_version = active_rule.version
 
@@ -414,8 +451,6 @@ def record_confirmed_activity(*, business, membership_id, actor_id, reference,
         if existing.fingerprint != fingerprint:
             raise Conflict('La referencia pertenece a una actividad diferente.')
         return existing, False
-    # Serialize plan changes and quota checks with the tenant row.
-    Business.objects.select_for_update().get(pk=business.pk)
     entitlement(business, 'activities')
     if activity_type == 'purchase' and active_rule.min_purchase_cents and (purchase_cents or 0) < active_rule.min_purchase_cents:
         invalid('El importe de la compra no alcanza el minimo de la regla vigente.')
@@ -466,6 +501,7 @@ def record_confirmed_activity(*, business, membership_id, actor_id, reference,
         location=location, location_snapshot=location_snapshot)
     from .mission_services import apply_activity_to_basic_missions
     apply_activity_to_basic_missions(receipt)
+    enqueue_notice(event)
     audit_success(actor_id, business.id)
     return receipt, True
 
@@ -536,7 +572,7 @@ def reverse_confirmed_activity(*, business, receipt_id, actor_id, reason=''):
 
 @transaction.atomic
 def issue_identification(*, business, customer):
-    if not business.is_published or BusinessPlanAssignment.objects.filter(business=business,status__in=['suspended','cancelled','inactive']).exists():
+    if business.platform_suspended or not business.is_published or BusinessPlanAssignment.objects.filter(business=business,status__in=['suspended','cancelled','inactive']).exists():
         raise PermissionDenied('Este comercio no está disponible.')
     membership = get_object_or_404(BusinessMembership, business=business, customer=customer)
     token = secrets.token_urlsafe(32)
@@ -650,6 +686,10 @@ def issue_claim(*, business, customer, action, payload, actor_id, idempotency_ke
     elif 'campaignId' in safe_payload:
         offer = Campaign.objects.get(pk=safe_payload['campaignId'], business=business)
         offer_snapshot = offer_terms(offer)
+    elif action == 'stamp_redeem':
+        card = stamp_card(business, customer)
+        offer_snapshot = {'cardId': str(card.id), 'cycle': StampCompletion.objects.filter(card=card).count() + 1,
+                          **stamp_cycle_terms(card)}
     fingerprint = _fingerprint({'action': action, 'payload': safe_payload})
     claim_id = uuid4()
     raw_manual = _claim_manual_code(claim_id)
@@ -668,6 +708,13 @@ def claim_result(claim, manual_code=None):
     if manual_code:
         result['manualCode'] = manual_code
     return result
+
+
+def require_stamp_cycle(claim, card):
+    snapshot = claim.offer_snapshot
+    if snapshot and (snapshot['cardId'] != str(card.id) or
+                     snapshot['cycle'] != StampCompletion.objects.filter(card=card).count() + 1):
+        raise Conflict('Este código corresponde a un ciclo anterior de la tarjeta.')
 
 
 @transaction.atomic
@@ -695,15 +742,20 @@ def confirm_claim(*, business, code, actor_id, location=None):
             points = 10  # Legacy program rule; preserve until configurable.
             event = 'stamp'
         else:
+            require_stamp_cycle(claim, card)
             if card.current_stamps < card.required_stamps:
                 invalid('La tarjeta aun no esta completa.')
             card.current_stamps = 0
             event = 'reward_redeem'
             cycle = StampCompletion.objects.filter(card=card).count() + 1
             StampCompletion.objects.create(card=card, claim=claim, cycle_number=cycle,
-                                           confirmed_by=actor_id)
+                                           confirmed_by=actor_id, program_snapshot=stamp_cycle_terms(card))
+            # Preserve existing custom thresholds until the merchant publishes an explicit version.
+            if business.stamp_program_rules:
+                card.program_snapshot = stamp_program(business)
+                card.required_stamps = card.program_snapshot['requiredStamps']
         card.updated_at = timezone.now()
-        card.save(update_fields=['current_stamps','updated_at'])
+        card.save(update_fields=['current_stamps', 'updated_at', 'program_snapshot', 'required_stamps'])
     elif claim.action_type == 'discount_redeem' and claim.payload.get('rewardId'):
         reward = eligible_reward(business, claim.customer, claim.payload['rewardId'],
                                  membership.points_balance, location=location, verify_location=True)
@@ -729,8 +781,9 @@ def confirm_claim(*, business, code, actor_id, location=None):
         membership.refresh_from_db(fields=['points_balance'])
         membership.tier = compute_member_tier(membership.points_balance, Business.objects.get(pk=business.pk))
         membership.save(update_fields=['tier'])
-    LoyaltyEvent.objects.create(business=business, customer=claim.customer, event_type=event,
+    notice_event = LoyaltyEvent.objects.create(business=business, customer=claim.customer, event_type=event,
                                 points_delta=points, metadata={**metadata, 'claim_id': str(claim.id), 'actor_id': str(actor_id), 'offer_snapshot': claim.offer_snapshot, **({'location_id': str(location.id)} if location else {})})
+    enqueue_notice(notice_event)
     claim.status = 'approved'
     claim.approved_at = timezone.now()
     if location:
@@ -766,10 +819,13 @@ def preview_claim(*, business, code, location=None):
         card = stamp_card(business, claim.customer, lock=False, allow_missing=adding_stamp)
         if adding_stamp and card.current_stamps >= card.required_stamps:
             invalid('La tarjeta esta completa; confirma primero el canje.')
+        if not adding_stamp:
+            require_stamp_cycle(claim, card)
         if not adding_stamp and card.current_stamps < card.required_stamps:
             invalid('La tarjeta todavia no esta completa.')
         benefit_title = 'Sumar sello' if claim.action_type == 'stamp_add' else 'Redimir tarjeta'
-        detail = f"{card.current_stamps}/{card.required_stamps} sellos ({card.reward_name})"
+        reward_name = stamp_cycle_terms(card)['rewardName']
+        detail = f"{card.current_stamps}/{card.required_stamps} sellos ({reward_name})"
     elif claim.action_type == 'discount_redeem' and claim.payload.get('rewardId'):
         reward = eligible_reward(business, claim.customer, claim.payload['rewardId'], membership.points_balance, lock=False, location=location, verify_location=True)
         check_offer_version(claim, reward)

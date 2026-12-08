@@ -179,3 +179,81 @@ class StaffView(AuthenticatedView):
             serializer.save()
             audited(request.user,business)
         return Response(serializer.data)
+
+class PlatformSearchSerializer(serializers.Serializer):
+    kind = serializers.ChoiceField(choices=('business', 'account'))
+    q = serializers.CharField(max_length=100, allow_blank=True, required=False)
+    state = serializers.ChoiceField(choices=('active', 'suspended'), required=False)
+
+
+class PlatformAccessSerializer(serializers.Serializer):
+    active = serializers.BooleanField()
+    reason = serializers.ChoiceField(choices=('security', 'support', 'policy', 'resolved'))
+
+
+class PlatformRecordsView(AuthenticatedView):
+    def get(self, request):
+        from django.db.models import Q
+
+        approver(request.user)
+        strict(request.query_params, PlatformSearchSerializer().fields)
+        filters = PlatformSearchSerializer(data=request.query_params)
+        filters.is_valid(raise_exception=True)
+        query = filters.validated_data.get('q', '')
+        state = filters.validated_data.get('state')
+        if filters.validated_data['kind'] == 'business':
+            rows = Business.objects.order_by('name', 'id')
+            if query:
+                rows = rows.filter(Q(name__icontains=query) | Q(slug__icontains=query))
+            if state:
+                rows = rows.filter(platform_suspended=state == 'suspended')
+            return Response([
+                {'id': str(row.id), 'name': row.name, 'active': not row.platform_suspended, 'published': row.is_published}
+                for row in rows[:100]
+            ])
+
+        rows = AppUser.objects.order_by('full_name', 'id')
+        if query:
+            rows = rows.filter(Q(full_name__icontains=query) | Q(email__icontains=query))
+        if state:
+            rows = rows.filter(active=state == 'active')
+        return Response([
+            {'id': str(row.id), 'name': row.full_name, 'email': row.email, 'active': row.active,
+             'accountType': row.account_type}
+            for row in rows[:100]
+        ])
+
+    @transaction.atomic
+    def patch(self, request, kind, item_id):
+        from django.http import Http404
+        from config.telemetry import trace
+        from .models import SecurityAuditEvent
+
+        approver(request.user)
+        strict(request.data, PlatformAccessSerializer().fields)
+        changes = PlatformAccessSerializer(data=request.data)
+        changes.is_valid(raise_exception=True)
+        active = changes.validated_data['active']
+        reason = changes.validated_data['reason']
+        if kind == 'business':
+            row = get_object_or_404(Business.objects.select_for_update(), pk=item_id)
+            field = 'platform_suspended'
+            value = not active
+            tenant_id = row.id
+        elif kind == 'account':
+            row = get_object_or_404(AppUser.objects.select_for_update(), pk=item_id)
+            if row.auth_user_id == request.user.id or PlatformBusinessApprover.objects.filter(user_id=row.auth_user_id).exists():
+                raise PermissionDenied('El acceso administrativo se gestiona fuera de este panel.')
+            field = 'active'
+            value = active
+            tenant_id = row.business_id
+        else:
+            raise Http404
+        if getattr(row, field) != value:
+            setattr(row, field, value)
+            row.save(update_fields=[field])
+            SecurityAuditEvent.objects.create(
+                event=f'platform_{kind}_access', outcome='active' if active else 'suspended',
+                actor_id=request.user.id, tenant_id=tenant_id, origin=f'{item_id} {reason}', trace_id=trace.get() or '',
+            )
+        return Response({'id': str(item_id), 'active': active})

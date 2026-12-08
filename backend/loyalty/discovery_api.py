@@ -70,18 +70,25 @@ class DiscoveryView(APIView):
         ).values_list('business_id', flat=True)
 
         if slug:
-            business = get_object_or_404(Business.objects.filter(is_published=True).exclude(id__in=inactive_biz_ids), slug=slug)
+            business = get_object_or_404(Business.objects.filter(is_published=True, platform_suspended=False).exclude(id__in=inactive_biz_ids), slug=slug)
             member = BusinessMembership.objects.filter(customer=customer, business=business).first() if customer else None
             user_segment = segment(business, customer) if (customer and member) else None
             member_points = member.points_balance if member else 0
 
             stamps = StampCard.objects.filter(customer=customer, business=business, active=True, reward_name='Cafe gratis con 10 sellos').first() if member else None
+            from .domain_services import stamp_program, stamp_cycle_terms
             stamps_data = None
+            if member and not stamps:
+                policy = stamp_program(business)
+                stamps_data = {
+                    'id': None, 'reward_name': policy['rewardName'], 'current_stamps': 0,
+                    'required_stamps': policy['requiredStamps'], 'active': False, 'eligible': False,
+                }
             if stamps:
                 stamps_eligible = stamps.current_stamps >= stamps.required_stamps
                 stamps_data = {
                     'id': str(stamps.id),
-                    'reward_name': stamps.reward_name,
+                    'reward_name': stamp_cycle_terms(stamps)['rewardName'],
                     'current_stamps': stamps.current_stamps,
                     'required_stamps': stamps.required_stamps,
                     'active': stamps.active,
@@ -122,7 +129,7 @@ class DiscoveryView(APIView):
                 rewards_list.append({
                     'id': str(r.id),
                     'business_id': str(r.business_id),
-                    'name': r.name,
+                    'name': stamps_data['reward_name'] if is_stamp_reward and stamps_data else r.name,
                     'type': r.type,
                     'claim_action': claim_action,
                     'description': r.description,
@@ -330,7 +337,7 @@ class DiscoveryView(APIView):
                 'activity': activity_list,
             })
 
-        base_qs = Business.objects.filter(is_published=True).exclude(id__in=inactive_biz_ids)
+        base_qs = Business.objects.filter(is_published=True, platform_suspended=False).exclude(id__in=inactive_biz_ids)
         available_categories = list(
             base_qs.order_by('category').values_list('category', flat=True).distinct()
         )

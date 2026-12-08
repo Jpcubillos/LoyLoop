@@ -21,6 +21,7 @@ def grant_runtime_access(cursor):
         'business_plan_assignments', 'reward_redemptions', 'business_award_rules',
         'business_locations', 'revoked_sessions', 'user_session_cutoffs',
         'mission_contributions', 'mission_completions',
+        'api_rate_windows', 'push_subscriptions', 'push_deliveries', 'closed_account_activity',
     }
     for name in sorted(runtime_tables & existing):
         table='public.'+connection.ops.quote_name(name)

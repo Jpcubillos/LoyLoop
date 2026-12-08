@@ -1,5 +1,5 @@
 "use client";
-import { canAccessWorkspace, workspaceHome, PLATFORM_APPROVALS, type WorkspaceSession } from "@/lib/auth-access";
+import { canAccessWorkspace, workspaceHome, isPlatformWorkspace, PLATFORM_APPROVALS, PLATFORM_RECORDS, type WorkspaceSession } from "@/lib/auth-access";
 import { usesDjango, syncBackendSession, backendClient } from "@/lib/backend/client";
 
 import Link from "next/link";
@@ -47,6 +47,7 @@ const navGroups = [
       { label: "Validar QR", href: "/dashboard/validar", icon: ScanLine },
       { label: "QR del comercio", href: "/dashboard/qr", icon: QrCode },
       { label: "Solicitudes", href: PLATFORM_APPROVALS, icon: ClipboardList },
+      { label: "Comercios y usuarios", href: PLATFORM_RECORDS, icon: ClipboardList },
       { label: "Configuración", href: "/dashboard/configuracion", icon: Settings }
     ]
   }
@@ -78,7 +79,7 @@ export function DashboardShell({ children }: { children: React.ReactNode }) {
   })).filter((group) => group.items.length > 0);
   const navItems = groups.flatMap((group) => group.items);
   const home = access ? workspaceHome(access) : "/dashboard";
-  const isPlatform = pathname === PLATFORM_APPROVALS;
+  const isPlatform = isPlatformWorkspace(pathname);
   const label = isPlatform ? "Administracion LoyLoop" : businessName;
 
   const initials = label

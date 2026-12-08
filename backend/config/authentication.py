@@ -41,6 +41,7 @@ class Principal:
     session_id: UUID | None = None
     token_iat: int = 0
     token_exp: int = 0
+    password_verified_at: int = 0
 
 
 def is_session_revoked(user_id, session_id, token_iat):
@@ -64,6 +65,15 @@ def is_session_revoked(user_id, session_id, token_iat):
         if connection.vendor == 'postgresql':
             raise AuthUnavailable() from None
         return False
+
+
+def latest_password_verification(claims):
+    methods = claims.get('amr')
+    if not isinstance(methods, list):
+        return 0
+    return max((method['timestamp'] for method in methods
+                if isinstance(method, dict) and method.get('method') == 'password'
+                and type(method.get('timestamp')) is int), default=0)
 
 
 def verified_user(token):
@@ -121,6 +131,7 @@ def verified_user(token):
         session_id=session_uuid,
         token_iat=token_iat,
         token_exp=token_exp,
+        password_verified_at=latest_password_verification(claims),
     )
 
 

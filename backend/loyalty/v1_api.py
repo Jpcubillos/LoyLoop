@@ -34,7 +34,7 @@ from .location_validators import (
 from .models import (ActivityReceipt, Business, BusinessLocation, BusinessMembership,
     BusinessPlanAssignment, CustomerMission, CustomerProfile, IdentityChallenge,
     LoyaltyEvent, MissionCompletion, PlatformBusinessApprover, StampCard,
-    StampCompletion, BusinessAwardRule)
+    StampCompletion, BusinessAwardRule, PushSubscription)
 
 
 class DomainView(AuthenticatedView):
@@ -111,13 +111,13 @@ class BusinessCatalogView(DomainView):
         public_fields = ('id', 'slug', 'name', 'category', 'description', 'address', 'city', 'logo_url',
                          'is_published', 'timezone', 'opening_hours')
         if not business_id:
-            rows = Business.objects.filter(is_published=True).order_by('name', 'id').values(*public_fields)[:100]
+            rows = Business.objects.filter(is_published=True, platform_suspended=False).order_by('name', 'id').values(*public_fields)[:100]
             return Response([{**item, 'id': str(item['id'])} for item in rows])
 
         try:
             business = business_for(request.user, business_id, {'owner', 'manager'})
         except PermissionDenied:
-            business = get_object_or_404(Business, pk=business_id, is_published=True)
+            business = get_object_or_404(Business, pk=business_id, is_published=True, platform_suspended=False)
             private = False
         else:
             private = True
@@ -623,6 +623,29 @@ class MyMissionsView(DomainView):
         ])
 
 
+class StampProgramInput(serializers.Serializer):
+    expectedVersion = serializers.IntegerField(min_value=1)
+    requiredStamps = serializers.IntegerField(min_value=1, max_value=100)
+    rewardName = serializers.CharField(min_length=2, max_length=160)
+
+
+class BusinessStampProgramView(DomainView):
+    def get(self, request, business_id):
+        from .domain_services import stamp_program
+        business = business_for(request.user, business_id, {'owner', 'manager'})
+        return Response(stamp_program(business))
+
+    def put(self, request, business_id):
+        from .domain_services import set_stamp_program
+        business = business_for(request.user, business_id, {'owner', 'manager'})
+        strict(request.data, StampProgramInput().fields)
+        form = StampProgramInput(data=request.data)
+        form.is_valid(raise_exception=True)
+        terms = form.validated_data
+        return Response(set_stamp_program(business, request.user.id, terms['expectedVersion'],
+                                          terms['requiredStamps'], terms['rewardName']))
+
+
 class BusinessTierRulesView(DomainView):
     def get(self, request, business_id):
         business = business_for(request.user,business_id,{'owner','manager'})
@@ -696,6 +719,81 @@ class ReverseActivityView(DomainView):
             raise PermissionDenied('La actividad no pertenece a una sede autorizada.')
         result = reverse_confirmed_activity(business=business, receipt_id=receipt_id, actor_id=request.user.id, reason=reason)
         return Response(result, status=200)
+
+
+class NoticePreference(serializers.Serializer):
+    enabled = serializers.BooleanField()
+
+
+class MyNoticesView(DomainView):
+    def get(self, request):
+        from django.db.models import Q
+        customer = customer_for(request.user)
+        if not customer.in_app_notices:
+            return Response({'enabled': False, 'items': []})
+        events = LoyaltyEvent.objects.filter(customer=customer).filter(
+            Q(event_type='join') |
+            Q(event_type='purchase', activityreceipt__status='confirmed') |
+            Q(event_type__in=['reward_redeem', 'stamp', 'mission_progress'],
+              metadata__has_key='claim_id')
+        ).select_related('business').order_by('-created_at', '-id')[:50]
+        titles = {'join': 'Te uniste al comercio', 'purchase': 'Actividad confirmada',
+                  'reward_redeem': 'Canje aplicado', 'stamp': 'Sello confirmado',
+                  'mission_progress': 'Promoción aplicada'}
+        return Response({'enabled': True, 'items': [
+            {'id': str(event.id), 'title': titles[event.event_type],
+             'businessName': event.business.name, 'createdAt': event.created_at.isoformat(),
+             'pointsAwarded': max(0, event.points_delta),
+             'stampsAwarded': event.metadata.get('stamps_awarded', int(event.event_type == 'stamp'))}
+            for event in events
+        ]})
+
+    def patch(self, request):
+        customer = customer_for(request.user)
+        strict(request.data, NoticePreference().fields)
+        form = NoticePreference(data=request.data)
+        form.is_valid(raise_exception=True)
+        customer.in_app_notices = form.validated_data['enabled']
+        customer.save(update_fields=['in_app_notices'])
+        return Response({'enabled': customer.in_app_notices})
+
+
+class PushConsentInput(serializers.Serializer):
+    token = serializers.RegexField(r'^(?:ExpoPushToken|ExponentPushToken)\[[A-Za-z0-9_-]{8,100}\]$', max_length=128)
+
+
+class MyPushConsentView(DomainView):
+    def get(self, request):
+        from .expo_push import is_configured
+        customer = customer_for(request.user)
+        session_id = getattr(request.user, 'session_id', None)
+        enabled = bool(session_id and PushSubscription.objects.filter(customer=customer, session_id=session_id).exists())
+        return Response({'enabled': enabled, 'available': is_configured()})
+
+    def post(self, request):
+        from rest_framework.exceptions import APIException
+        from .expo_push import is_configured
+        from .push_services import register_device
+        customer = customer_for(request.user)
+        if not is_configured():
+            problem = APIException('Los avisos push no están disponibles por ahora.')
+            problem.status_code = 503
+            raise problem
+        if not getattr(request.user, 'session_id', None):
+            invalid('Inicia sesión de nuevo para activar los avisos push.')
+        strict(request.data, PushConsentInput().fields)
+        form = PushConsentInput(data=request.data)
+        form.is_valid(raise_exception=True)
+        register_device(customer, request.user, form.validated_data['token'])
+        return Response({'enabled': True})
+
+    def delete(self, request):
+        customer = customer_for(request.user)
+        strict(request.data, [])
+        session_id = getattr(request.user, 'session_id', None)
+        if session_id:
+            PushSubscription.objects.filter(customer=customer, session_id=session_id).delete()
+        return Response(status=204)
 
 
 class MyStampCardsView(DomainView):

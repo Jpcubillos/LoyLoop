@@ -31,7 +31,7 @@ import { useResource } from "@/hooks/use-resource";
 import { getBusinessDetail, joinBusiness } from "@/lib/loyloop-data";
 import { PremiumIcon } from "@/components/PremiumIcon";
 export default function ComercioDetalleScreen() {
-  const { slug } = useLocalSearchParams<{ slug: string }>();
+  const { slug, joinCode } = useLocalSearchParams<{ slug: string; joinCode?: string }>();
   const load = useCallback(() => getBusinessDetail(slug), [slug]);
   const { data: detail, loading, error, reload } = useResource(load);
   const [joining, setJoining] = useState(false);
@@ -51,7 +51,7 @@ export default function ComercioDetalleScreen() {
     setJoining(true);
     setActionError("");
     try {
-      await joinBusiness(detail);
+      await joinBusiness(detail, joinCode);
       await reload();
     } catch (err) {
       setActionError(
@@ -172,7 +172,10 @@ export default function ComercioDetalleScreen() {
             </View>
             {detail.isMember ? (
               <>
-                <MembershipProgressCard business={detail} />
+                <MembershipProgressCard business={detail} onRedeem={() => setClaim({
+                    title: detail.stampReward, businessSlug: detail.slug, businessName: detail.name,
+                    kind: "reward", action: "stamp_redeem",
+                  })} />
                 <View style={ui.row}>
                   <Button
                     title="Mostrar QR"
